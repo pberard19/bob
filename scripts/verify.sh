@@ -3,6 +3,9 @@
 # Bob Verification Script
 # Checks that all dependencies are properly installed
 
+# Always run from project root
+cd "$(dirname "$0")/.."
+
 set +e  # Don't exit on error - we want to check everything
 
 echo "=========================================="

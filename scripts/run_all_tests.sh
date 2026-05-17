@@ -3,6 +3,9 @@
 # Master Test Runner
 # Runs all tests for Bob - D&D Knowledge Agent
 
+# Always run from project root regardless of where the script is called from
+cd "$(dirname "$0")/.."
+
 echo "=========================================="
 echo "Bob - Master Test Suite"
 echo "Running all tests across all phases"

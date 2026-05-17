@@ -1,8 +1,0 @@
-- Updating records with more info
-- Automatically linking records if they are related (tagging?)
-- Generate/store pictures
-- Speed up tests
-- Full integration test
-- Deployment plan outline (local docker, exe, prod in cloud?)
-- Actually learn the dnd rules
-- Connect more tools

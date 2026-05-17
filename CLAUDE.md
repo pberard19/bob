@@ -60,21 +60,27 @@ bob/
 │   ├── test_*.py          # Test files (use tmp_path fixture!)
 │   └── conftest.py        # Pytest configuration
 │
+├── scripts/
+│   ├── run_all_tests.sh   # Master test runner
+│   ├── run_ui.py          # Launch web UI with CLI args
+│   ├── verify.sh          # Installation verification
+│   └── clear_database.py  # Wipe all campaign data (destructive)
+│
+├── project_plan/
+│   ├── BUILD_PLAN.md      # Phase roadmap
+│   ├── BACKLOG.md         # Issue and idea backlog
+│   └── ARCHITECTURE.md    # Architecture diagram and layer reference
+│
 ├── cli.py                 # Command-line interface
-├── run_ui.py             # Launch web UI
-├── run_all_tests.sh      # Master test runner
+├── run.sh                 # Launch web UI (primary launcher)
+├── install.sh             # Install dependencies and models
+├── uninstall.sh           # Remove installation
 ├── requirements.txt       # Python dependencies
 │
-├── data/                  # Created at runtime
-│   ├── chroma/           # Vector database
-│   ├── campaign.db       # SQLite database
-│   └── backups/          # JSON backups
-│
-└── [Documentation files]
-    ├── README.md
-    ├── ARCHITECTURE.md
-    ├── QUICK_REFERENCE.md
-    └── [Various guides]
+└── data/                  # Created at runtime
+    ├── chroma/            # Vector database
+    ├── campaign.db        # SQLite database
+    └── backups/           # JSON backups
 ```
 
 ---
@@ -170,7 +176,7 @@ def test_kb():
 2. **Run test** - should fail
 3. **Implement feature**
 4. **Run test** - should pass
-5. **Run all tests** - `./run_all_tests.sh`
+5. **Run all tests** - `./scripts/run_all_tests.sh`
 
 ### Running Tests
 
@@ -179,7 +185,7 @@ def test_kb():
 ulimit -n 4096
 
 # Run all tests (preferred)
-./run_all_tests.sh
+./scripts/run_all_tests.sh
 
 # Run specific test file
 pytest tests/test_storage_read.py -v
@@ -212,7 +218,7 @@ pytest tests/test_storage_read.py::test_get_by_id -v
 4. **Run tests**
    ```bash
    ulimit -n 4096
-   ./run_all_tests.sh
+   ./scripts/run_all_tests.sh
    ```
 
 5. **Update documentation**
@@ -443,9 +449,10 @@ UNIQUE(from_id, to_id, relationship_type)
 ### When Starting a New Session
 
 1. **Read this file first** to understand the project
-2. **Check ARCHITECTURE.md** for system design
-3. **Check QUICK_REFERENCE.md** for common tasks
-4. **Ask questions** if anything is unclear
+2. **Check project_plan/ARCHITECTURE.md** for system design
+3. **Check project_plan/BUILD_PLAN.md** for current phase and roadmap
+4. **Check project_plan/BACKLOG.md** for open issues
+5. **Ask questions** if anything is unclear
 
 ### Before Making Changes
 
@@ -456,40 +463,20 @@ UNIQUE(from_id, to_id, relationship_type)
 
 ### After Making Changes
 
-1. Run all tests: `./run_all_tests.sh`
+1. Run all tests: `./scripts/run_all_tests.sh`
 2. Test manually in UI if UI-related
 3. Update documentation
 4. Explain what changed and why
 
 ### Red Flags (Don't Do)
 
+- ❌ Don't make any changes to git, leave this up to the user
 - ❌ Creating custom temp directories in tests
 - ❌ Not closing KnowledgeBase instances
 - ❌ Using `bind_tools()` instead of `create_react_agent`
 - ❌ Switching models without testing
 - ❌ Making changes without running tests
 - ❌ Ignoring existing patterns
-
----
-
-## Future Enhancement Ideas
-
-### Logged Ideas (Not Implemented Yet)
-1. **Relationship UI** - Tab to create entity relationships
-2. **AI relationship detection** - Parse descriptions to suggest relationships
-3. **Relationship graph visualization** - See entity connections visually
-4. **Export to PDF wikis** - Generate campaign PDF
-5. **Voice interface** - Talk to Bob
-6. **Image generation** - AI-generated NPC portraits
-7. **Multi-user** - Share campaign with other DMs
-8. **Advanced search** - Boolean operators, filters
-
-### Guidelines for New Features
-- Does it align with "local-first" principle?
-- Does it require new models/services?
-- Can it be tested effectively?
-- Will users actually use it?
-- Is there a simpler solution?
 
 ---
 
@@ -504,8 +491,7 @@ UNIQUE(from_id, to_id, relationship_type)
 ### Agent Not Storing?
 1. Check model: `python3 -c "from src import config; print(config.MAIN_MODEL)"`
 2. Should be: `llama3.1:8b`
-3. Run diagnostic: `python diagnose_tools.py`
-4. Check system prompt in `src/agent.py`
+3. Check system prompt in `src/agent.py`
 
 ### UI Not Working?
 1. Check Ollama running
@@ -532,19 +518,22 @@ ollama pull nomic-embed-text
 
 # Run tests
 ulimit -n 4096
-./run_all_tests.sh
+./scripts/run_all_tests.sh
 
 # Launch UI
-python run_ui.py
+./run.sh
+
+# Launch UI with options (port, share link)
+python scripts/run_ui.py --port 8080
 
 # CLI
 python cli.py
 
 # Clear database
-python clear_database.py
+python scripts/clear_database.py
 
-# Diagnostics
-python diagnose_tools.py
+# Verify installation
+./scripts/verify.sh
 ```
 
 ---
@@ -552,10 +541,10 @@ python diagnose_tools.py
 ## Summary
 
 **Remember**:
-1. 🧪 **Test first** - Always write unit tests for new code and run `./run_all_tests.sh` to validate it works
+1. 🧪 **Test first** - Always write integration tests for new code and run `./scripts/run_all_tests.sh` to validate it works
 2. 🏗️ **Follow layers** - Storage → Tools → Agent → UI
 3. 🤖 **ReAct agent** - Use `create_react_agent`, not manual binding
-4. 📚 **Read docs** - agent_history/ARCHITECTURE.md, agent_history/QUICK_REFERENCE.md
+4. 📚 **Read docs** - project_plan/ARCHITECTURE.md, project_plan/BUILD_PLAN.md
 5. 💬 **Ask questions** - Patrick values understanding
 
 **Goals**:

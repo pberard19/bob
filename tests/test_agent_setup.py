@@ -20,24 +20,37 @@ def test_kb(tmp_path):
 # Non-slow: test the JSON parser and intent dispatcher (no Ollama needed)
 # ---------------------------------------------------------------------------
 
-def test_parse_intent_clean_json():
+def test_parse_intent_single_object_wrapped_in_list():
+    """Single JSON object is returned as a one-element list."""
     from src.agent import _parse_intent
     result = _parse_intent('{"action": "search", "query": "Thrilliam"}')
-    assert result == {"action": "search", "query": "Thrilliam"}
+    assert isinstance(result, list)
+    assert result[0] == {"action": "search", "query": "Thrilliam"}
+
+
+def test_parse_intent_array_returned_as_list():
+    """JSON array is returned as-is."""
+    from src.agent import _parse_intent
+    raw = '[{"action": "search", "query": "X"}, {"action": "update", "name": "Y", "content": "Z"}]'
+    result = _parse_intent(raw)
+    assert isinstance(result, list)
+    assert len(result) == 2
+    assert result[0]["action"] == "search"
+    assert result[1]["action"] == "update"
 
 
 def test_parse_intent_python_literals():
     """Model often outputs Python True/False/None instead of JSON true/false/null."""
     from src.agent import _parse_intent
-    result = _parse_intent('{"action": "store", "player_known": True, "entity_type": "npc", "name": "X", "content": "Y"}')
-    assert result["player_known"] is True
+    result = _parse_intent('[{"action": "store", "player_known": True, "entity_type": "npc", "name": "X", "content": "Y"}]')
+    assert result[0]["player_known"] is True
 
 
 def test_parse_intent_embedded_in_prose():
     """Model sometimes wraps JSON in explanation text."""
     from src.agent import _parse_intent
     result = _parse_intent('Here is the action: {"action": "clarify", "question": "Which one?"}')
-    assert result["action"] == "clarify"
+    assert result[0]["action"] == "clarify"
 
 
 def test_parse_intent_returns_none_on_garbage():
@@ -116,6 +129,53 @@ def test_execute_clarify():
     assert "NPC" in result or "location" in result
 
 
+def test_run_agent_multiple_actions(test_kb):
+    """Multi-action list: all actions execute and results are combined."""
+    from src.agent import run_agent
+    from src.tools import set_kb
+    test_kb.add_entity("Thrilliam is a bard.", "npc", "Thrilliam", True)
+    set_kb(test_kb)
+
+    # Simulate what classify_intent would return for a rich message
+    from unittest.mock import patch
+    intents = [
+        {"action": "store", "entity_type": "location", "name": "Werkington",
+         "content": "Werkington is a village.", "player_known": True},
+        {"action": "update", "name": "Thrilliam", "content": "Thrilliam lives in Werkington."},
+    ]
+    with patch("src.agent.classify_intent", return_value=intents):
+        result = run_agent("Thrilliam lives in Werkington", [], test_kb)
+
+    # Both results should appear in the combined response
+    assert "Werkington" in result
+    assert "Thrilliam" in result or "Updated" in result
+
+    # Werkington stored, Thrilliam updated (appended)
+    assert test_kb.count_entities() == 2
+    thrilliam = next(e for e in test_kb.list_all() if e["name"] == "Thrilliam")
+    assert "Werkington" in thrilliam["content"]
+    assert "bard" in thrilliam["content"]  # original preserved
+
+
+def test_run_agent_clarify_blocks_execution(test_kb):
+    """If any action is clarify, nothing executes and the question is returned."""
+    from src.agent import run_agent
+    from src.tools import set_kb
+    from unittest.mock import patch
+    set_kb(test_kb)
+
+    intents = [
+        {"action": "clarify", "question": "Is Werkington new or does it already exist?"},
+        {"action": "store", "entity_type": "location", "name": "Werkington",
+         "content": "A village.", "player_known": True},
+    ]
+    with patch("src.agent.classify_intent", return_value=intents):
+        result = run_agent("Something ambiguous", [], test_kb)
+
+    assert "Werkington" in result or "already exist" in result
+    assert test_kb.count_entities() == 0  # nothing stored
+
+
 def test_execute_update_missing_name(test_kb):
     from src.agent import execute_intent
     from src.tools import set_kb
@@ -131,24 +191,29 @@ def test_execute_update_missing_name(test_kb):
 @pytest.mark.slow
 def test_classify_search_intent(test_kb):
     from src.agent import classify_intent
-    intent = classify_intent("Tell me about Thrilliam")
-    assert intent["action"] == "search"
-    assert "thrilliam" in intent.get("query", "").lower()
+    intents = classify_intent("Tell me about Thrilliam")
+    assert isinstance(intents, list) and len(intents) >= 1
+    first = intents[0]
+    assert first["action"] == "search"
+    assert "thrilliam" in first.get("query", "").lower()
 
 
 @pytest.mark.slow
 def test_classify_update_intent(test_kb):
     from src.agent import classify_intent
-    intent = classify_intent("Update Thrilliam — he has one eye")
-    assert intent["action"] in ("update", "clarify")
+    intents = classify_intent("Update Thrilliam — he has one eye")
+    assert isinstance(intents, list) and len(intents) >= 1
+    assert intents[0]["action"] in ("update", "clarify")
 
 
 @pytest.mark.slow
 def test_classify_store_intent(test_kb):
     from src.agent import classify_intent
-    intent = classify_intent("Store this NPC: Aldric is a blacksmith in the village")
-    assert intent["action"] == "store"
-    assert "npc" in intent.get("entity_type", "").lower()
+    intents = classify_intent("Store this NPC: Aldric is a blacksmith in the village")
+    assert isinstance(intents, list) and len(intents) >= 1
+    first = intents[0]
+    assert first["action"] == "store"
+    assert "npc" in first.get("entity_type", "").lower()
 
 
 @pytest.mark.slow

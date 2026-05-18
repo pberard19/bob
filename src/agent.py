@@ -2,10 +2,13 @@
 Agent module for Bob - D&D Knowledge Agent
 
 Intent classification approach: the LLM's only job is to read the user's
-message and output a JSON action object. We then execute it deterministically.
+message and output a JSON array of action objects. We execute each in sequence.
 
-This avoids relying on structured tool-calling, which is unreliable with local
-models like llama3.1:8b. The LLM classifies; we execute.
+A single message can produce multiple actions — e.g. "Thrilliam lives in
+Werkington" stores the location AND updates Thrilliam's record.
+
+If any action is "clarify", the entire sequence pauses and the question is
+returned to the user before anything is executed.
 
 Six actions: search, list, store, update (append only), wiki, clarify.
 """
@@ -37,9 +40,11 @@ except ImportError:
 # Intent classification prompt
 # ---------------------------------------------------------------------------
 
-INTENT_PROMPT = """You are a D&D knowledge assistant. Given a user message, output ONLY a valid JSON object describing what action to take. No explanation, no markdown, just the JSON.
+INTENT_PROMPT = """You are a D&D knowledge assistant. Given a user message, output ONLY a valid JSON array of action objects. No explanation, no markdown, just the array.
 
-Actions:
+A single message can contain multiple actions. Identify ALL implied actions and include each as a separate object in the array.
+
+Action types:
 
 {"action": "search", "query": "...", "entity_type": null}
   → User is asking ABOUT something (who is, what is, tell me about, find, describe)
@@ -49,71 +54,113 @@ Actions:
   → User wants to see all entities, or all of one type
 
 {"action": "store", "entity_type": "npc", "name": "...", "content": "...", "player_known": true}
-  → User is recording NEW information that does not exist yet
+  → NEW information that does not exist yet
   → entity_type must be one of: npc, location, event, item, lore
   → player_known: false only if user says "secret", "DM only", "players don't know"
 
 {"action": "update", "name": "...", "content": "...new facts only..."}
-  → User is ADDING facts to something that already exists
-  → content: only the new information (it will be appended to the existing entry)
+  → ADDING facts to something that already exists
+  → content: only the new information (it will be appended)
   → Never use this to replace the whole description
 
 {"action": "wiki", "name": "..."}
   → User wants a wiki-style summary page
 
 {"action": "clarify", "question": "...your question for the user..."}
-  → Use this when:
-    - You cannot tell if the entity is new or existing
-    - The entity name is ambiguous or incomplete
-    - The intent could be interpreted multiple ways
-    - You need more information before acting safely
-  → Always clarify rather than guess when in doubt
+  → Use when intent is ambiguous, name is unclear, or you need more info
+  → If ANY action is unclear, include a clarify and NOTHING else
+
+Examples:
+
+"Thrilliam lives in a village called Werkington"
+→ [
+    {"action": "store", "entity_type": "location", "name": "Werkington", "content": "Werkington is a village.", "player_known": true},
+    {"action": "update", "name": "Thrilliam", "content": "Thrilliam lives in a village called Werkington."}
+  ]
+
+"Tell me about Thrilliam"
+→ [{"action": "search", "query": "Thrilliam"}]
+
+"Store this NPC: Aldric is a blacksmith"
+→ [{"action": "store", "entity_type": "npc", "name": "Aldric", "content": "Aldric is a blacksmith.", "player_known": true}]
 
 Rules:
-- Lean toward "clarify" rather than guessing between store and update
-- Respond with ONLY the JSON object"""
+- Include ALL implied actions, not just the most obvious one
+- If a message mentions an existing entity and new information about it, add an update
+- If a message introduces a new place/person/thing AND connects it to an existing entity, store the new one AND update the existing one
+- If anything is unclear, output only: [{"action": "clarify", "question": "..."}]
+- Respond with ONLY the JSON array"""
 
 
 # ---------------------------------------------------------------------------
 # JSON parsing (handles Python literals from the model)
 # ---------------------------------------------------------------------------
 
-def _parse_intent(raw: str) -> Optional[dict]:
-    """Parse the LLM's output into an intent dict, tolerating model quirks."""
+def _parse_intent(raw: str) -> Optional[list]:
+    """
+    Parse the LLM's output into a list of intent dicts.
+    Always returns a list, or None on unrecoverable parse failure.
+    Handles both array output (new) and single-object output (fallback).
+    """
     text = raw.strip()
-
-    # Extract JSON if the model wrapped it in prose or markdown
-    match = re.search(r'\{.*\}', text, re.DOTALL)
-    if match:
-        text = match.group(0)
 
     # Normalise Python literals → JSON
     text = re.sub(r'\bTrue\b', 'true', text)
     text = re.sub(r'\bFalse\b', 'false', text)
     text = re.sub(r'\bNone\b', 'null', text)
 
+    # Try parsing the whole response first (array or object)
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict):
+            return [parsed]
     except json.JSONDecodeError:
         pass
 
-    # Fallback: ast handles any remaining Python syntax
+    # Extract array from prose/markdown: [...]
+    array_match = re.search(r'\[.*\]', text, re.DOTALL)
+    if array_match:
+        try:
+            parsed = json.loads(array_match.group(0))
+            if isinstance(parsed, list):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    # Extract single object from prose/markdown: {...}
+    obj_match = re.search(r'\{.*\}', text, re.DOTALL)
+    if obj_match:
+        try:
+            parsed = json.loads(obj_match.group(0))
+            if isinstance(parsed, dict):
+                return [parsed]
+        except json.JSONDecodeError:
+            pass
+
+    # Last resort: ast
     try:
         import ast
-        return ast.literal_eval(raw.strip())
+        parsed = ast.literal_eval(raw.strip())
+        if isinstance(parsed, list):
+            return parsed
+        if isinstance(parsed, dict):
+            return [parsed]
     except (ValueError, SyntaxError):
-        return None
+        pass
+
+    return None
 
 
 # ---------------------------------------------------------------------------
 # Intent classification
 # ---------------------------------------------------------------------------
 
-def classify_intent(message: str, history: list = None) -> dict:
+def classify_intent(message: str, history: list = None) -> list:
     """
-    Ask the LLM to classify the user's message into a structured action.
-    Returns a dict with at minimum {"action": "..."}.
-    Falls back to a clarify action if parsing fails.
+    Ask the LLM to classify the user's message into a list of action dicts.
+    Falls back to a single clarify action if parsing fails.
     """
     from langchain_ollama import ChatOllama
     from langchain_core.messages import SystemMessage, HumanMessage, AIMessage as AI
@@ -136,18 +183,15 @@ def classify_intent(message: str, history: list = None) -> dict:
 
     response = llm.invoke(messages)
     raw = response.content if hasattr(response, "content") else str(response)
-    log.debug("Intent raw: %s", raw[:200].replace('\n', ' '))
+    log.debug("Intent raw: %s", raw[:300].replace('\n', ' '))
 
-    intent = _parse_intent(raw)
-    if not intent or "action" not in intent:
-        log.warning("Could not parse intent from: %s", raw[:200])
-        return {
-            "action": "clarify",
-            "question": "I didn't understand that. Could you rephrase what you'd like to do?",
-        }
+    intents = _parse_intent(raw)
+    if not intents or not all(isinstance(i, dict) and "action" in i for i in intents):
+        log.warning("Could not parse intents from: %s", raw[:200])
+        return [{"action": "clarify", "question": "I didn't understand that. Could you rephrase what you'd like to do?"}]
 
-    log.info("Intent: action=%s", intent.get("action"))
-    return intent
+    log.info("Classified %d action(s): %s", len(intents), [i["action"] for i in intents])
+    return intents
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +279,24 @@ def execute_intent(intent: dict, kb: KnowledgeBase) -> str:
 # ---------------------------------------------------------------------------
 
 def run_agent(message: str, history: list, kb: KnowledgeBase) -> str:
-    """Classify the user's message then execute the intent."""
+    """
+    Classify the user's message into one or more actions, then execute them.
+
+    If any action is 'clarify', stop immediately and return the question
+    before executing anything else.
+    """
     set_kb(kb)
-    intent = classify_intent(message, history)
-    return execute_intent(intent, kb)
+    intents = classify_intent(message, history)
+
+    # Clarify gates the whole sequence — ask first, act later
+    for intent in intents:
+        if intent.get("action") == "clarify":
+            return intent.get("question", "Could you clarify what you'd like to do?")
+
+    # Execute all actions and collect results
+    results = []
+    for intent in intents:
+        result = execute_intent(intent, kb)
+        results.append(result)
+
+    return "\n\n".join(results)

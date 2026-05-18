@@ -736,8 +736,8 @@ def create_app(kb: Optional[KnowledgeBase] = None) -> gr.Blocks:
 
                 ### Technology
                 - Built with Python, LangChain, and Gradio
-                - Local LLM via Ollama (qwen2.5:14b)
-                - Vector search with ChromaDB
+                - Intent classification via Ollama (llama3.1:8b)
+                - Semantic search with ChromaDB + nomic-embed-text
                 - Structured data with SQLite
 
                 ### Storage

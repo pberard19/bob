@@ -28,7 +28,7 @@ try:
         generate_wiki,
         set_kb
     )
-    from src.agent import create_agent
+    from src.agent import run_agent
     from src import config
 except ImportError:
     from storage import KnowledgeBase
@@ -39,10 +39,8 @@ except ImportError:
         generate_wiki,
         set_kb
     )
-    from agent import create_agent
+    from agent import run_agent
     import config
-
-from langchain_core.messages import HumanMessage
 
 
 def print_banner():
@@ -185,21 +183,14 @@ def handle_wiki(args):
         print(f"❌ Error: {e}")
 
 
-def handle_chat(args, agent, conversation_history):
+def handle_chat(args, kb, conversation_history):
     """Handle chat command."""
     try:
         message = ' '.join(args)
-        conversation_history.append(HumanMessage(content=message))
-
-        response = agent.invoke({"messages": conversation_history})
-
-        # Update conversation history
-        conversation_history.clear()
-        conversation_history.extend(response['messages'])
-
-        # Print response
-        print(f"\nBob: {response['messages'][-1].content}\n")
-
+        result = run_agent(message, conversation_history, kb)
+        # Store as plain tuple for history context
+        conversation_history.append((message, result))
+        print(f"\nBob: {result}\n")
     except Exception as e:
         print(f"❌ Error: {e}")
 
@@ -209,7 +200,6 @@ def main():
     # Initialize
     kb = KnowledgeBase()
     set_kb(kb)
-    agent = create_agent(kb)
     conversation_history = []
 
     print_banner()
@@ -252,7 +242,7 @@ def main():
                     handle_wiki(args)
 
                 elif command == 'chat':
-                    handle_chat(args, agent, conversation_history)
+                    handle_chat(args, kb, conversation_history)
 
                 else:
                     print(f"❌ Unknown command: {command}")

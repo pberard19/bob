@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pytest tests/ *)",
+      "Bash(./scripts/run_all_tests.sh)"
+    ]
+  }
+}

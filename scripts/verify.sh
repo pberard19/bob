@@ -115,19 +115,11 @@ echo "-----------"
 
 # Check installed models
 if command -v ollama &> /dev/null; then
-    # Check qwen2.5
-    if ollama list 2>/dev/null | grep -q "qwen2.5"; then
-        MODEL_SIZE=$(ollama list 2>/dev/null | grep "qwen2.5" | head -n1 | awk '{print $1}')
-        check_pass "Main model installed: $MODEL_SIZE"
+    # Check main model
+    if ollama list 2>/dev/null | grep -q "llama3.1:8b"; then
+        check_pass "Main model installed: llama3.1:8b"
     else
-        check_fail "Main model not found (qwen2.5:14b or qwen2.5:7b)"
-    fi
-
-    # Check vision model
-    if ollama list 2>/dev/null | grep -q "llava:7b"; then
-        check_pass "Vision model installed: llava:7b"
-    else
-        check_fail "Vision model not found (llava:7b)"
+        check_fail "Main model not found (llama3.1:8b) — run: ollama pull llama3.1:8b"
     fi
 
     # Check embedding model

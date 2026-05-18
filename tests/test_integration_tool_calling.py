@@ -21,13 +21,12 @@ def session(tmp_path_factory):
     - Runs ONE agent retrieval to test the full agent→tools→KB path
     """
     from src.storage import KnowledgeBase
-    from src.agent import create_agent
+    from src.agent import run_agent
     from src.tools import store_knowledge, set_kb
-    from langchain_core.messages import HumanMessage
 
     data_dir = tmp_path_factory.mktemp("integration")
     kb = KnowledgeBase(data_dir=str(data_dir))
-    agent = create_agent(kb)  # also calls set_kb(kb)
+    set_kb(kb)
 
     # Store entities directly — avoids LLM non-determinism in setup
     store_knowledge.invoke({
@@ -43,14 +42,11 @@ def session(tmp_path_factory):
         "player_known": True,
     })
 
-    # ONE agent retrieval — tests the agent→search→response path
-    r_retrieval = agent.invoke({
-        "messages": [HumanMessage(content="Who is the mayor?")]
-    })
+    # ONE agent retrieval — tests the full classify→execute→response path
+    r_retrieval = run_agent("Who is the mayor?", [], kb)
 
     yield {
         "kb": kb,
-        "agent": agent,
         "r_retrieval": r_retrieval,
     }
     kb.close()
@@ -76,25 +72,16 @@ def test_npc_and_location_both_stored(session):
 @pytest.mark.slow
 def test_agent_retrieval_mentions_entity(session):
     """Agent response to 'Who is the mayor?' contains relevant info."""
-    from langchain_core.messages import AIMessage, ToolMessage
-
-    all_msgs = session["r_retrieval"]["messages"]
-    full_text = ""
-    for msg in all_msgs:
-        if isinstance(msg, (AIMessage, ToolMessage)):
-            content = msg.content if isinstance(msg.content, str) else ""
-            full_text += content
-
-    assert "Elara" in full_text or "mayor" in full_text.lower(), (
-        f"Expected Elara or mayor in agent output. Got:\n{full_text[:500]}"
+    result = session["r_retrieval"]
+    assert "Elara" in result or "mayor" in result.lower(), (
+        f"Expected Elara or mayor in response. Got:\n{result[:500]}"
     )
 
 
 @pytest.mark.slow
 def test_agent_retrieval_not_empty(session):
-    """Agent produced some response."""
-    all_msgs = session["r_retrieval"]["messages"]
-    assert len(all_msgs) > 1, "Agent should have produced more than one message"
+    """Agent produced a non-empty response."""
+    assert session["r_retrieval"].strip(), "Agent response should not be empty"
 
 
 @pytest.mark.slow

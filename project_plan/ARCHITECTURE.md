@@ -33,8 +33,9 @@ Each layer depends only on the layer below it. Storage has no dependencies on an
            ┌──────────────────┐
            │   Agent Layer    │
            │  (src/agent.py)  │
-           │  LangGraph ReAct │
+           │  Intent classify │
            │  llama3.1:8b     │
+           │  → execute direct│
            └────────┬─────────┘
                     ↓
            ┌──────────────────┐
@@ -42,6 +43,7 @@ Each layer depends only on the layer below it. Storage has no dependencies on an
            │  (src/tools.py)  │
            │  store_knowledge │
            │  search_knowledge│
+           │  update_knowledge│
            │  query_structured│
            │  generate_wiki   │
            └────────┬─────────┘
@@ -65,14 +67,14 @@ Each layer depends only on the layer below it. Storage has no dependencies on an
 
 | Model | Purpose | Size |
 |---|---|---|
-| `llama3.1:8b` | Chat + tool calling | 4.7 GB |
+| `llama3.1:8b` | Intent classification — reads user message, outputs JSON action | 4.7 GB |
 | `nomic-embed-text` | Embeddings for semantic search | 280 MB |
 
 ## Entity Types
 
 `npc` · `location` · `event` · `item` · `lore`
 
-Each entity has: `id`, `type`, `name`, `content`, `player_known`, `metadata` (JSON), `created_at`, `updated_at`
+Each entity has: `id`, `type`, `name`, `content`, `player_known`, `metadata` (JSON), `image_path`, `created_at`, `updated_at`
 
 ## Data Storage
 

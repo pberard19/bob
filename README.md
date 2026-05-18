@@ -42,8 +42,8 @@ bob/
 ├── src/
 │   ├── config.py           # Configuration (models, paths, settings)
 │   ├── storage.py          # KnowledgeBase class (SQLite + ChromaDB)
-│   ├── tools.py            # LangChain tools (store, search, query, wiki)
-│   ├── agent.py            # LangGraph ReAct agent
+│   ├── tools.py            # Tools (store, search, update, query, wiki)
+│   ├── agent.py            # Intent classification agent (classify → execute)
 │   └── ui.py               # Gradio web interface
 │
 ├── tests/                  # Test suite (15 files, ~4300 lines)
@@ -76,9 +76,10 @@ bob/
 ```
 Web UI (Gradio) / CLI
         ↓
-  LangGraph Agent (llama3.1:8b via Ollama)
+  Agent Layer — intent classification (llama3.1:8b via Ollama)
+  (classifies message → search / store / update / list / wiki / clarify)
         ↓
-   Tools Layer (store, search, query, wiki)
+   Tools Layer (store, search, update, query, wiki)
         ↓
    Storage Layer (KnowledgeBase)
         ↓
@@ -91,7 +92,7 @@ See `project_plan/ARCHITECTURE.md` for the full diagram and layer descriptions.
 
 | Model | Purpose | Size |
 |---|---|---|
-| `llama3.1:8b` | Chat and tool calling | ~4.7 GB |
+| `llama3.1:8b` | Intent classification + chat | ~4.7 GB |
 | `nomic-embed-text` | Semantic search embeddings | ~280 MB |
 
 ## Usage

@@ -147,6 +147,78 @@ def _format_entity_bullets(entity: dict) -> str:
     return "\n".join(lines)
 
 
+def _resolve_entity(kb, entity_ref: str):
+    """
+    Resolve an entity by ID or name. Returns (entity_dict, None) on a single
+    match, or (None, message) when zero or multiple candidates are found so the
+    caller can relay the clarification back to the user.
+
+    Resolution priority:
+      1. Exact UUID / ID lookup
+      2. Strip agent-guessed type prefix  (e.g. 'npc_Thrilliam' → 'Thrilliam')
+      3. Exact name match (case-insensitive)
+      4. Partial name match (query contained in name)
+      5. Semantic search as a last resort
+    """
+    import re
+
+    # 1. Exact ID lookup
+    entity = kb.get_by_id(entity_ref)
+    if entity:
+        return entity, None
+
+    # 2. Strip guessed type prefix (e.g. 'npc_Thrilliam' — not a real UUID)
+    clean_ref = entity_ref
+    for etype in config.ENTITY_TYPES:
+        prefix = etype + "_"
+        if entity_ref.lower().startswith(prefix) and not re.search(r"[0-9a-f]{8}-", entity_ref):
+            clean_ref = entity_ref[len(prefix):]
+            break
+
+    all_entities = kb.list_all()
+
+    def _fmt_options(matches):
+        return "\n".join(
+            f"  - {e['name']} [{e['type']}]  ID: {e['id']}" for e in matches[:5]
+        )
+
+    # 3. Exact name match
+    exact = [e for e in all_entities if e["name"].lower() == clean_ref.lower()]
+    if len(exact) == 1:
+        return exact[0], None
+    if len(exact) > 1:
+        return None, (
+            f"Multiple entities named '{clean_ref}':\n{_fmt_options(exact)}\n"
+            f"Please reply with the exact entity ID of the one you want to update."
+        )
+
+    # 4. Partial name match
+    partial = [e for e in all_entities if clean_ref.lower() in e["name"].lower()]
+    if len(partial) == 1:
+        return partial[0], None
+    if len(partial) > 1:
+        return None, (
+            f"Found {len(partial)} entities matching '{clean_ref}':\n{_fmt_options(partial)}\n"
+            f"Which one did you mean? Reply with the entity ID."
+        )
+
+    # 5. Semantic search fallback
+    try:
+        results = kb.search(query=clean_ref, limit=3)
+        if results:
+            return None, (
+                f"No entity named '{clean_ref}' found. Closest matches:\n{_fmt_options(results)}\n"
+                f"Did you mean one of these? Reply with the entity ID."
+            )
+    except Exception:
+        pass
+
+    return None, (
+        f"No entity found matching '{clean_ref}'. "
+        f"Use search_knowledge to find it first."
+    )
+
+
 def _autolink(kb, new_entity_id: str, content: str) -> list[str]:
     """
     Scan content for existing entity names and create relationships where found.
@@ -548,7 +620,11 @@ class UpdateKnowledgeInput(BaseModel):
     """Input schema for update_knowledge tool."""
 
     entity_id: str = Field(
-        description="ID of the entity to update (e.g. 'npc_abc123...')"
+        description=(
+            "Entity ID or name to update. Accepts: a real UUID (e.g. 'npc_abc123...'), "
+            "the entity's name (e.g. 'Thrilliam'), or a partial name. "
+            "If multiple entities match the name the tool will list them and ask for clarification."
+        )
     )
     content: Optional[str] = Field(
         default=None,
@@ -579,37 +655,40 @@ def update_knowledge(
     """
     Update an existing entity in the knowledge base.
 
-    Use this when the user wants to correct, extend, or change information
-    about an entity that already exists. Only the fields you provide will change;
-    omitted fields keep their current values.
-
-    To find the entity_id, use query_structured with query_type='list_by_type'
-    or ask the user to check the Entity Browser.
+    Accepts a real entity ID, an entity name, or a partial name.
+    If the name matches multiple entities, returns a list and asks which one.
+    Only the fields you provide will change; omitted fields keep their current values.
 
     Args:
-        entity_id: The entity's ID
+        entity_id: Real UUID, entity name, or partial name
         content: New description (re-embeds for search)
         name: New name
         player_known: New visibility
         metadata: New metadata (replaces existing)
 
     Returns:
-        Success or error message
+        Success message, clarification request, or error
     """
     kb = get_kb()
 
+    # Resolve by ID or name — handles guessed IDs, names, partial names
+    entity, clarification = _resolve_entity(kb, entity_id)
+    if clarification:
+        return clarification  # Agent will relay this to the user
+
+    actual_id = entity["id"]
     try:
         kb.update_entity(
-            entity_id=entity_id,
+            entity_id=actual_id,
             content=content,
             name=name,
             player_known=player_known,
             metadata=metadata
         )
-        entity = kb.get_by_id(entity_id)
+        updated = kb.get_by_id(actual_id)
         return (
-            f"Successfully updated '{entity['name']}' ({entity['type']}). "
-            f"Entity ID: {entity_id}"
+            f"Successfully updated '{updated['name']}' ({updated['type']}). "
+            f"Entity ID: {actual_id}"
         )
     except ValueError as e:
         return f"FAILED to update: {str(e)}"

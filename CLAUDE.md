@@ -107,24 +107,34 @@ bob/
 ### 2. Tools Layer (`src/tools.py`)
 **Purpose**: LangChain-compatible wrappers around storage
 
-**4 Tools**:
-1. `store_knowledge` - Create entities
-2. `search_knowledge` - Semantic search
-3. `query_structured` - Get by ID, list all, relationships
-4. `generate_wiki` - Markdown wiki pages
+**5 Tools**:
+1. `store_knowledge` - Create entities (checks for duplicates by name+type)
+2. `search_knowledge` - Semantic search, returns bulleted format
+3. `update_knowledge` - Update existing entity by name or ID (always appends via agent)
+4. `query_structured` - Get by ID, list all, relationships
+5. `generate_wiki` - Markdown wiki pages
 
 **Pattern**: Each tool validates input → calls storage → formats output
 
 ### 3. Agent Layer (`src/agent.py`)
-**Purpose**: AI that uses tools autonomously
+**Purpose**: Understand user intent and execute the right operation
 
-**Current Implementation**: LangGraph `create_react_agent`
+**Current Implementation**: Intent classification (no LangGraph)
 - **Model**: llama3.1:8b (local via Ollama)
-- **Pattern**: ReAct (Reason + Act)
-- **System Prompt**: Defines Bob's personality and behavior
-- **Critical**: Uses `create_react_agent`, NOT manual tool binding
+- **Pattern**: Classify → Execute (two steps, deterministic)
+- **Why**: llama3.1:8b doesn't reliably use structured tool calling; intent classification is simpler and more predictable
 
-**Why this matters**: Earlier attempts with `bind_tools()` failed because Ollama doesn't format tool calls correctly. `create_react_agent` works.
+**How it works**:
+1. User message sent to LLM with `INTENT_PROMPT`
+2. LLM outputs a JSON action: `{"action": "search", "query": "Thrilliam"}`
+3. `execute_intent()` runs the matching tool directly
+4. Result returned to UI
+
+**Six actions**: `search`, `list`, `store`, `update` (always appends), `wiki`, `clarify`
+
+**Key functions**: `classify_intent()`, `execute_intent()`, `run_agent()`
+
+**Intent prompt location**: `src/agent.py` → `INTENT_PROMPT`
 
 ### 4. UI Layer (`src/ui.py`)
 **Purpose**: Gradio web interface
@@ -285,10 +295,10 @@ return f"✅ Successfully stored {entity_type} '{name}' with ID: {entity_id}"
 
 ## Known Issues & Solutions
 
-### Issue: Agent Hallucinating Tool Calls
-**Symptom**: Agent says "I've stored..." but entity not in database
-**Cause**: Wrong model or wrong agent pattern
-**Solution**: Must use `create_react_agent` with `llama3.1:8b`
+### Issue: Agent not acting on requests
+**Symptom**: Agent responds with "Done." or doesn't store/update
+**Cause**: Intent classification failed to parse — check `data/bob.log`
+**Solution**: Rephrase the request more explicitly; check Ollama is running
 
 ### Issue: "Too Many Open Files"
 **Symptom**: Tests fail with "unable to open database file"
@@ -309,71 +319,50 @@ return f"✅ Successfully stored {entity_type} '{name}' with ID: {entity_id}"
 
 ---
 
-## Tool Calling Deep Dive
+## Agent Design
 
-### Why create_react_agent?
+### Why intent classification instead of ReAct?
 
-We tried several approaches:
-1. ❌ Manual keyword detection - fragile, limited
-2. ❌ `bind_tools()` with Mistral - hallucinated calls
-3. ❌ Custom StateGraph - complex, didn't work
-4. ✅ `create_react_agent` with llama3.1 - WORKS!
+llama3.1:8b on Ollama does not reliably use structured tool calling (OpenAI-style function calling). Attempts with LangGraph's `create_react_agent` produced inconsistent results: tool calls in message content as text, Python literals instead of JSON, and frequent "Done." fallbacks.
 
-### How It Works
+Intent classification is simpler and more reliable: the LLM's only job is to output a JSON object. We execute deterministically.
+
+### How it works
 
 ```python
 # src/agent.py
-agent = create_react_agent(
-    llm,                      # ChatOllama(llama3.1:8b)
-    tools,                    # [store_knowledge, search_knowledge, ...]
-    state_modifier=SYSTEM_PROMPT  # Bob's personality
-)
+intent = classify_intent(message, history)
+# → {"action": "search", "query": "Thrilliam"}
+
+result = execute_intent(intent, kb)
+# → formatted bulleted list from search_knowledge
 ```
 
-**ReAct Loop**:
-1. User: "Store this NPC: Thorin"
-2. Agent thinks: "I should use store_knowledge"
-3. Agent acts: Calls tool with extracted parameters
-4. Tool executes: Actually stores in database
-5. Agent observes: Gets confirmation from tool
-6. Agent responds: "✅ Stored Thorin..."
+### Adding a new action
 
-### System Prompt Location
+1. Add the action name and params to `INTENT_PROMPT`
+2. Add a branch in `execute_intent()`
+3. Write tests in `test_agent_setup.py`
 
-`src/agent.py`, line ~47: `SYSTEM_PROMPT = """..."""`
+### Update semantics
 
-**Customize to**:
-- Change Bob's personality
-- Add rules to reduce hallucinations
-- Enforce naming conventions
-- Handle edge cases
-
-**After editing**: Restart UI to pick up changes
+Chat-initiated updates always **append** to existing content. Replacing content entirely is done through the Entity Browser Edit tab. This prevents accidental data loss.
 
 ---
 
 ## Model Information
 
-### llama3.1:8b (Chat Model)
-- **Purpose**: Conversational AI, tool calling
+### llama3.1:8b
+- **Purpose**: Intent classification (reads message, outputs JSON action)
 - **Size**: 4.7 GB
-- **Why**: Best tool calling support in Ollama
-- **Temperature**: 0 (deterministic for tool use)
+- **Temperature**: 0 (deterministic)
 
-### nomic-embed-text (Embedding Model)
-- **Purpose**: Convert text → 768-dim vectors
+### nomic-embed-text
+- **Purpose**: Convert text → 768-dim vectors for semantic search
 - **Size**: 280 MB
-- **Why**: Fast, accurate semantic search
 - **Used for**: ChromaDB embeddings
 
-### Why These Models?
-- ✅ Run locally (privacy)
-- ✅ Work with Ollama
-- ✅ Proven tool calling (llama3.1)
-- ✅ Good quality embeddings (nomic)
-- ✅ Reasonable resource usage (~6-7GB RAM)
-
-**Don't switch models without testing!** Other models may not support tool calling.
+Both models run fully locally via Ollama.
 
 ---
 
@@ -473,8 +462,8 @@ UNIQUE(from_id, to_id, relationship_type)
 - ❌ Don't make any changes to git, leave this up to the user
 - ❌ Creating custom temp directories in tests
 - ❌ Not closing KnowledgeBase instances
-- ❌ Using `bind_tools()` instead of `create_react_agent`
-- ❌ Switching models without testing
+- ❌ Importing `create_agent` — it no longer exists; use `run_agent(message, history, kb)`
+- ❌ Switching models without testing intent classification behaviour
 - ❌ Making changes without running tests
 - ❌ Ignoring existing patterns
 

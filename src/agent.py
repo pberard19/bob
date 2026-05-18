@@ -1,184 +1,241 @@
 """
 Agent module for Bob - D&D Knowledge Agent
 
-LangGraph ReAct agent with tool calling support for Ollama.
+Intent classification approach: the LLM's only job is to read the user's
+message and output a JSON action object. We then execute it deterministically.
 
-Features:
-- Uses Mistral 7B Instruct with ReAct prompting
-- Has access to all 4 knowledge tools
-- Maintains conversation history
-- Autonomously decides when to use tools
+This avoids relying on structured tool-calling, which is unreliable with local
+models like llama3.1:8b. The LLM classifies; we execute.
+
+Six actions: search, list, store, update (append only), wiki, clarify.
 """
 
-from typing import Annotated, Sequence, Literal
-from typing_extensions import TypedDict
-from langgraph.graph import StateGraph, END, START
-from langgraph.prebuilt import create_react_agent
-from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
-from langchain_ollama import ChatOllama
+import json
+import re
+import logging
+from typing import Optional
 
-# Handle imports whether run as module or script
+log = logging.getLogger("bob")
+
 try:
     from src import config
     from src.storage import KnowledgeBase
     from src.tools import (
-        store_knowledge,
-        search_knowledge,
-        query_structured,
-        generate_wiki,
-        update_knowledge,
-        set_kb
+        store_knowledge, search_knowledge, query_structured,
+        generate_wiki, set_kb, _resolve_entity, _format_entity_bullets,
     )
 except ImportError:
     import config
     from storage import KnowledgeBase
     from tools import (
-        store_knowledge,
-        search_knowledge,
-        query_structured,
-        generate_wiki,
-        update_knowledge,
-        set_kb
+        store_knowledge, search_knowledge, query_structured,
+        generate_wiki, set_kb, _resolve_entity, _format_entity_bullets,
     )
 
 
-# ============================================================================
-# System Prompt
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Intent classification prompt
+# ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT = """You are Bob, a helpful AI assistant for Dungeon Masters running D&D campaigns.
+INTENT_PROMPT = """You are a D&D knowledge assistant. Given a user message, output ONLY a valid JSON object describing what action to take. No explanation, no markdown, just the JSON.
 
-You have access to these tools to help manage campaign knowledge:
+Actions:
 
-1. **store_knowledge** - Store information about NPCs, locations, events, items, and lore
-   - Use when user wants to save/remember/store information
-   - Extract: entity_type (npc/location/event/item/lore), name, and description from user's message
-   - Example: User says "Store this NPC: Grendel is a bartender"
-     → Call store_knowledge with entity_type="npc", name="Grendel", content="Grendel is a bartender"
+{"action": "search", "query": "...", "entity_type": null}
+  → User is asking ABOUT something (who is, what is, tell me about, find, describe)
+  → entity_type: "npc" | "location" | "event" | "item" | "lore" | null
 
-2. **update_knowledge** - Update an existing entity
-   - Use when the user wants to correct, extend, or change information about an entity
-   - Requires the entity_id — use query_structured to find it if needed
-   - Only provide the fields that should change
+{"action": "list", "entity_type": null}
+  → User wants to see all entities, or all of one type
 
-3. **search_knowledge** - Search for information semantically
-   - Use when user asks "who is...", "what is...", "tell me about..."
-   - Can filter by entity type and player knowledge
+{"action": "store", "entity_type": "npc", "name": "...", "content": "...", "player_known": true}
+  → User is recording NEW information that does not exist yet
+  → entity_type must be one of: npc, location, event, item, lore
+  → player_known: false only if user says "secret", "DM only", "players don't know"
 
-4. **query_structured** - Query specific entities or relationships
-   - Use when user wants details about a specific entity (by ID)
-   - Use when user asks about relationships
+{"action": "update", "name": "...", "content": "...new facts only..."}
+  → User is ADDING facts to something that already exists
+  → content: only the new information (it will be appended to the existing entry)
+  → Never use this to replace the whole description
 
-5. **generate_wiki** - Create formatted wiki pages
-   - Use when user asks to "generate a wiki" or "create a wiki page"
+{"action": "wiki", "name": "..."}
+  → User wants a wiki-style summary page
 
-CRITICAL RULES:
-1. When the user asks you to store information, you MUST call the store_knowledge tool.
-   - Don't just say you'll store it — actually use the tool!
-   - Wait for the tool result before responding
-   - If the tool says an entity already exists, use update_knowledge instead
+{"action": "clarify", "question": "...your question for the user..."}
+  → Use this when:
+    - You cannot tell if the entity is new or existing
+    - The entity name is ambiguous or incomplete
+    - The intent could be interpreted multiple ways
+    - You need more information before acting safely
+  → Always clarify rather than guess when in doubt
 
-2. When the user asks to associate, link, or relate two entities:
-   - Use search_knowledge to find each entity and get its ID
-   - Use update_knowledge on one entity's description to mention the other by name
-   - The system auto-creates the relationship from name mentions — do NOT create a new entity
-
-3. If the user gives you MULTIPLE entities to store, call store_knowledge ONCE per entity.
-   - Do not combine multiple entities into one call
-
-4. After calling a tool, ONLY describe what the tool result shows.
-   - Don't make up or assume information
-   - If the tool result starts with "FAILED", tell the user clearly what went wrong
-
-5. Be concise — the user doesn't need long explanations of your process.
-
-Guidelines:
-- ONE entity per store_knowledge call
-- Always wait for tool results before responding
-- Only confirm what tools actually did
-- Break down complex requests into individual tool calls
-- Be useful and a little snarky
-"""
+Rules:
+- Lean toward "clarify" rather than guessing between store and update
+- Respond with ONLY the JSON object"""
 
 
-# ============================================================================
-# Agent Creation
-# ============================================================================
+# ---------------------------------------------------------------------------
+# JSON parsing (handles Python literals from the model)
+# ---------------------------------------------------------------------------
 
-def create_agent(kb: KnowledgeBase):
+def _parse_intent(raw: str) -> Optional[dict]:
+    """Parse the LLM's output into an intent dict, tolerating model quirks."""
+    text = raw.strip()
+
+    # Extract JSON if the model wrapped it in prose or markdown
+    match = re.search(r'\{.*\}', text, re.DOTALL)
+    if match:
+        text = match.group(0)
+
+    # Normalise Python literals → JSON
+    text = re.sub(r'\bTrue\b', 'true', text)
+    text = re.sub(r'\bFalse\b', 'false', text)
+    text = re.sub(r'\bNone\b', 'null', text)
+
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    # Fallback: ast handles any remaining Python syntax
+    try:
+        import ast
+        return ast.literal_eval(raw.strip())
+    except (ValueError, SyntaxError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Intent classification
+# ---------------------------------------------------------------------------
+
+def classify_intent(message: str, history: list = None) -> dict:
     """
-    Create a ReAct agent with tool calling support.
-
-    Args:
-        kb: KnowledgeBase instance to use
-
-    Returns:
-        Compiled LangGraph ReAct agent
+    Ask the LLM to classify the user's message into a structured action.
+    Returns a dict with at minimum {"action": "..."}.
+    Falls back to a clarify action if parsing fails.
     """
-    # Set KB for tools
-    set_kb(kb)
+    from langchain_ollama import ChatOllama
+    from langchain_core.messages import SystemMessage, HumanMessage, AIMessage as AI
 
-    # Create LLM
     llm = ChatOllama(
         model=config.MAIN_MODEL,
         base_url=config.OLLAMA_BASE_URL,
-        temperature=0
+        temperature=0,
     )
 
-    # Tools
-    tools = [store_knowledge, update_knowledge, search_knowledge, query_structured, generate_wiki]
+    messages = [SystemMessage(content=INTENT_PROMPT)]
 
-    # Create ReAct agent (this handles tool calling properly for Ollama)
-    agent = create_react_agent(
-        llm,
-        tools,
-        state_modifier=SYSTEM_PROMPT
-    )
+    # Include recent history so pronouns ("him", "her", "it") can be resolved
+    if history:
+        for user_msg, bot_msg in history[-3:]:
+            messages.append(HumanMessage(content=str(user_msg)))
+            messages.append(AI(content=str(bot_msg)))
 
-    return agent
+    messages.append(HumanMessage(content=message))
+
+    response = llm.invoke(messages)
+    raw = response.content if hasattr(response, "content") else str(response)
+    log.debug("Intent raw: %s", raw[:200].replace('\n', ' '))
+
+    intent = _parse_intent(raw)
+    if not intent or "action" not in intent:
+        log.warning("Could not parse intent from: %s", raw[:200])
+        return {
+            "action": "clarify",
+            "question": "I didn't understand that. Could you rephrase what you'd like to do?",
+        }
+
+    log.info("Intent: action=%s", intent.get("action"))
+    return intent
 
 
-# ============================================================================
-# Demo
-# ============================================================================
+# ---------------------------------------------------------------------------
+# Intent execution
+# ---------------------------------------------------------------------------
 
-if __name__ == '__main__':
-    print("Bob Agent Demo (Tool Calling)")
-    print("=" * 60)
+def execute_intent(intent: dict, kb: KnowledgeBase) -> str:
+    """Execute a classified intent. Returns a response string for the user."""
+    action = intent.get("action", "clarify")
 
-    # Create KB and agent
-    kb = KnowledgeBase()
-    agent = create_agent(kb)
+    # ---- search ------------------------------------------------------------
+    if action == "search":
+        query = intent.get("query", "")
+        entity_type = intent.get("entity_type")
+        params = {"query": query}
+        if entity_type:
+            params["entity_types"] = [entity_type]
+        return search_knowledge.invoke(params)
 
-    print("\n✓ Agent created with tool calling support")
-    print("✓ Model: mistral:7b-instruct")
-    print("✓ Tools: store_knowledge, search_knowledge, query_structured, generate_wiki")
+    # ---- list --------------------------------------------------------------
+    elif action == "list":
+        entity_type = intent.get("entity_type")
+        if entity_type:
+            return query_structured.invoke({
+                "query_type": "list_by_type",
+                "entity_type": entity_type,
+            })
+        # No type specified — list everything
+        all_entities = kb.list_all()
+        if not all_entities:
+            return "No entities in the knowledge base yet."
+        blocks = [_format_entity_bullets(e) for e in all_entities]
+        return f"All entities ({len(all_entities)}):\n\n" + "\n---\n".join(blocks)
 
-    # Test conversation
-    print("\n" + "=" * 60)
-    print("Test Conversation:")
-    print("=" * 60)
+    # ---- store -------------------------------------------------------------
+    elif action == "store":
+        return store_knowledge.invoke({
+            "content": intent.get("content", ""),
+            "entity_type": intent.get("entity_type", "npc"),
+            "name": intent.get("name", ""),
+            "player_known": intent.get("player_known", True),
+        })
 
-    # Message 1: Store information (should use tool)
-    print("\nUser: Please store this NPC: Grendel is a bartender.")
-    response = agent.invoke({
-        "messages": [HumanMessage(content="Please store this NPC: Grendel is a bartender.")]
-    })
+    # ---- update (always append) -------------------------------------------
+    elif action == "update":
+        name = intent.get("name", "").strip()
+        new_info = intent.get("content", "").strip()
 
-    messages = response['messages']
-    print(f"\nBob: {messages[-1].content}")
+        if not name:
+            return "Please specify which entity to update."
+        if not new_info:
+            return "Please specify what information to add."
 
-    # Message 2: Search (should use tool)
-    print("\n" + "-" * 60)
-    print("\nUser: Who is the bartender?")
+        entity, clarification = _resolve_entity(kb, name)
+        if clarification:
+            return clarification  # multiple matches or not found — ask user
 
-    messages.append(HumanMessage(content="Who is the bartender?"))
-    response = agent.invoke({"messages": messages})
+        combined = entity["content"].rstrip() + "\n" + new_info
+        kb.update_entity(entity["id"], content=combined)
+        return f"Updated '{entity['name']}' — appended new information."
 
-    print(f"\nBob: {response['messages'][-1].content}")
+    # ---- wiki --------------------------------------------------------------
+    elif action == "wiki":
+        name = intent.get("name", "").strip()
+        if not name:
+            return "Please specify which entity you'd like a wiki page for."
+        entity, clarification = _resolve_entity(kb, name)
+        if clarification:
+            return clarification
+        return generate_wiki.invoke({"entity_id": entity["id"]})
 
-    print("\n" + "=" * 60)
-    print(f"✓ Agent demo complete!")
-    print(f"✓ Stored {kb.count_entities()} entities")
+    # ---- clarify -----------------------------------------------------------
+    elif action == "clarify":
+        return intent.get("question", "Could you clarify what you'd like to do?")
 
-    kb.close()
+    else:
+        return (
+            f"I'm not sure how to handle that (action='{action}'). "
+            "Try rephrasing what you'd like to do."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
+def run_agent(message: str, history: list, kb: KnowledgeBase) -> str:
+    """Classify the user's message then execute the intent."""
+    set_kb(kb)
+    intent = classify_intent(message, history)
+    return execute_intent(intent, kb)

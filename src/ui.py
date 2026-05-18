@@ -2,11 +2,6 @@
 UI module for Bob - D&D Knowledge Agent
 
 Gradio-based web interface for interacting with Bob.
-
-Features:
-- Chat interface for conversational interaction
-- Entity browser for managing campaign knowledge
-- Wiki viewer for displaying formatted entity pages
 """
 
 import gradio as gr
@@ -14,30 +9,21 @@ import logging
 import sys
 from typing import Optional
 
-# Handle imports
 try:
     from src import config
     from src.storage import KnowledgeBase
-    from src.agent import create_agent
+    from src.agent import run_agent
     from src.tools import (
-        store_knowledge,
-        search_knowledge,
-        query_structured,
-        generate_wiki,
-        update_knowledge,
-        set_kb
+        store_knowledge, search_knowledge, query_structured,
+        generate_wiki, update_knowledge, set_kb,
     )
 except ImportError:
     import config
     from storage import KnowledgeBase
-    from agent import create_agent
+    from agent import run_agent
     from tools import (
-        store_knowledge,
-        search_knowledge,
-        query_structured,
-        generate_wiki,
-        update_knowledge,
-        set_kb
+        store_knowledge, search_knowledge, query_structured,
+        generate_wiki, update_knowledge, set_kb,
     )
 
 
@@ -65,41 +51,24 @@ def _setup_logging():
 
 log = _setup_logging()
 
-# Global KB instance
+# Global KB instance — no agent object needed with the new approach
 _kb: Optional[KnowledgeBase] = None
-_agent = None
 
 
 def set_ui_kb(kb: KnowledgeBase):
-    """
-    Set the KB instance for the UI (mainly for testing).
-
-    Args:
-        kb: KnowledgeBase instance to use
-    """
-    global _kb, _agent
+    """Set the KB instance (used in tests and when injecting a custom KB)."""
+    global _kb
     _kb = kb
     set_kb(kb)
-    # Clear agent so it gets recreated with new KB
-    _agent = None
 
 
 def get_kb() -> KnowledgeBase:
-    """Get or create the KnowledgeBase instance."""
+    """Get or create the shared KnowledgeBase instance."""
     global _kb
     if _kb is None:
         _kb = KnowledgeBase()
         set_kb(_kb)
     return _kb
-
-
-def get_agent():
-    """Get or create the agent instance."""
-    global _agent
-    if _agent is None:
-        kb = get_kb()
-        _agent = create_agent(kb)
-    return _agent
 
 
 # ============================================================================
@@ -108,82 +77,24 @@ def get_agent():
 
 def handle_chat(message, history):
     """
-    Handle chat messages with full agent integration.
+    Handle chat messages using intent classification + deterministic execution.
 
-    Args:
-        message: User's message
-        history: Chat history (list of tuples)
-
-    Returns:
-        Tuple of (updated_history, empty_string)
+    The LLM classifies what the user wants (search / store / update / etc.)
+    and we execute it directly — no LangGraph tool-calling involved.
     """
-    # Handle empty messages
     if not message or not message.strip():
         return history, ""
 
-    # Get agent
-    agent = get_agent()
-
-    # Convert Gradio history to agent messages format
-    from langchain_core.messages import HumanMessage, AIMessage
-
-    agent_messages = []
-    for user_msg, bot_msg in history:
-        agent_messages.append(HumanMessage(content=user_msg))
-        agent_messages.append(AIMessage(content=bot_msg))
-
-    # Add current message
-    agent_messages.append(HumanMessage(content=message))
+    kb = get_kb()
 
     try:
         log.info("User: %s", message)
-        response = agent.invoke({"messages": agent_messages})
-        all_messages = response['messages']
-
-        from langchain_core.messages import AIMessage as AM, ToolMessage as TM
-
-        # Log the full message chain so we can see exactly what the agent did
-        for i, msg in enumerate(all_messages):
-            mtype = type(msg).__name__
-            content = msg.content if isinstance(msg.content, str) else str(msg.content)
-            tool_calls = getattr(msg, 'tool_calls', [])
-            if tool_calls:
-                log.debug("  [%d] %s | tool_calls=%s", i, mtype, tool_calls)
-            else:
-                log.debug("  [%d] %s | %s", i, mtype, content[:120].replace('\n', ' '))
-
-        tool_messages = [m for m in all_messages if isinstance(m, TM) and m.content]
-
-        if tool_messages:
-            # Tools ran — their output IS the response. Combine if multiple.
-            final_response = "\n\n---\n\n".join(m.content for m in tool_messages)
-            log.info("Response source: ToolMessage(s) (%d tool(s) called)", len(tool_messages))
-        else:
-            # No tools — find the last clean AIMessage text.
-            final_response = None
-            for msg in reversed(all_messages):
-                if not isinstance(msg, AM):
-                    continue
-                content = msg.content if isinstance(msg.content, str) else ""
-                if not content:
-                    continue
-                if getattr(msg, 'tool_calls', None):
-                    continue
-                # Skip model-encoded tool-call JSON (llama3.1:8b quirk)
-                if content.strip().startswith('{"name":'):
-                    continue
-                final_response = content
-                break
-            if not final_response:
-                final_response = "Done."
-            log.info("Response source: AIMessage | %s", final_response[:80].replace('\n', ' '))
-
-        history = history + [(message, final_response)]
-
+        response = run_agent(message, history, kb)
+        log.info("Response: %s", response[:120].replace('\n', ' '))
+        history = history + [(message, response)]
     except Exception as e:
         log.exception("Error in handle_chat")
-        error_msg = f"Sorry, I encountered an error: {str(e)}"
-        history = history + [(message, error_msg)]
+        history = history + [(message, f"Sorry, I encountered an error: {str(e)}")]
 
     return history, ""
 

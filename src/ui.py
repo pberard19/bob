@@ -10,6 +10,8 @@ Features:
 """
 
 import gradio as gr
+import logging
+import sys
 from typing import Optional
 
 # Handle imports
@@ -22,6 +24,7 @@ try:
         search_knowledge,
         query_structured,
         generate_wiki,
+        update_knowledge,
         set_kb
     )
 except ImportError:
@@ -33,9 +36,34 @@ except ImportError:
         search_knowledge,
         query_structured,
         generate_wiki,
+        update_knowledge,
         set_kb
     )
 
+
+# Logging — writes to stderr (visible in terminal) and data/bob.log
+def _setup_logging():
+    logger = logging.getLogger("bob")
+    logger.setLevel(logging.DEBUG)
+    if logger.handlers:
+        return logger
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S")
+    # stderr handler — always visible even when Gradio captures stdout
+    sh = logging.StreamHandler(sys.stderr)
+    sh.setFormatter(fmt)
+    logger.addHandler(sh)
+    # file handler — survives terminal scrollback
+    try:
+        from src import config as _cfg
+    except ImportError:
+        import config as _cfg
+    log_path = _cfg.DATA_DIR / "bob.log"
+    fh = logging.FileHandler(str(log_path))
+    fh.setFormatter(fmt)
+    logger.addHandler(fh)
+    return logger
+
+log = _setup_logging()
 
 # Global KB instance
 _kb: Optional[KnowledgeBase] = None
@@ -108,30 +136,52 @@ def handle_chat(message, history):
     agent_messages.append(HumanMessage(content=message))
 
     try:
-        # Get agent response (agent will call tools autonomously)
+        log.info("User: %s", message)
         response = agent.invoke({"messages": agent_messages})
-
-        # Extract all messages from response
         all_messages = response['messages']
 
-        # Find the final AI response (after any tool calls)
-        final_response = None
-        for msg in reversed(all_messages):
-            if hasattr(msg, 'content') and isinstance(msg.content, str) and msg.content:
-                # Skip tool call messages
-                if not (hasattr(msg, 'tool_calls') and msg.tool_calls):
-                    final_response = msg.content
-                    break
+        from langchain_core.messages import AIMessage as AM, ToolMessage as TM
 
-        if not final_response:
-            # Fallback if no content found
-            final_response = "I processed your request."
+        # Log the full message chain so we can see exactly what the agent did
+        for i, msg in enumerate(all_messages):
+            mtype = type(msg).__name__
+            content = msg.content if isinstance(msg.content, str) else str(msg.content)
+            tool_calls = getattr(msg, 'tool_calls', [])
+            if tool_calls:
+                log.debug("  [%d] %s | tool_calls=%s", i, mtype, tool_calls)
+            else:
+                log.debug("  [%d] %s | %s", i, mtype, content[:120].replace('\n', ' '))
 
-        # Add to history
+        tool_messages = [m for m in all_messages if isinstance(m, TM) and m.content]
+
+        if tool_messages:
+            # Tools ran — their output IS the response. Combine if multiple.
+            final_response = "\n\n---\n\n".join(m.content for m in tool_messages)
+            log.info("Response source: ToolMessage(s) (%d tool(s) called)", len(tool_messages))
+        else:
+            # No tools — find the last clean AIMessage text.
+            final_response = None
+            for msg in reversed(all_messages):
+                if not isinstance(msg, AM):
+                    continue
+                content = msg.content if isinstance(msg.content, str) else ""
+                if not content:
+                    continue
+                if getattr(msg, 'tool_calls', None):
+                    continue
+                # Skip model-encoded tool-call JSON (llama3.1:8b quirk)
+                if content.strip().startswith('{"name":'):
+                    continue
+                final_response = content
+                break
+            if not final_response:
+                final_response = "Done."
+            log.info("Response source: AIMessage | %s", final_response[:80].replace('\n', ' '))
+
         history = history + [(message, final_response)]
 
     except Exception as e:
-        # Handle errors gracefully
+        log.exception("Error in handle_chat")
         error_msg = f"Sorry, I encountered an error: {str(e)}"
         history = history + [(message, error_msg)]
 
@@ -188,6 +238,47 @@ def add_entity_handler(name, entity_type, content, player_known, metadata_json):
         )
 
         return f"✅ Success! Created {entity_type} '{name}'\nEntity ID: {entity_id}"
+
+    except Exception as e:
+        return f"❌ Error: {str(e)}"
+
+
+def update_entity_handler(entity_id, name, content, player_known, metadata_json):
+    """
+    Update an existing entity in the knowledge base.
+
+    All fields are optional — leave blank to keep the current value.
+    """
+    kb = get_kb()
+
+    try:
+        if not entity_id or not entity_id.strip():
+            return "❌ Error: Entity ID is required"
+
+        entity = kb.get_by_id(entity_id.strip())
+        if not entity:
+            return f"❌ Error: Entity '{entity_id}' not found"
+
+        new_content = content.strip() if content and content.strip() else None
+        new_name = name.strip() if name and name.strip() else None
+        new_metadata = None
+        if metadata_json and metadata_json.strip():
+            try:
+                import json as _json
+                new_metadata = _json.loads(metadata_json)
+            except Exception:
+                return "❌ Error: Invalid JSON in metadata"
+
+        kb.update_entity(
+            entity_id=entity_id.strip(),
+            content=new_content,
+            name=new_name,
+            player_known=player_known if player_known != entity['player_known'] else None,
+            metadata=new_metadata
+        )
+
+        updated = kb.get_by_id(entity_id.strip())
+        return f"✅ Updated '{updated['name']}' ({updated['type']})"
 
     except Exception as e:
         return f"❌ Error: {str(e)}"
@@ -613,6 +704,44 @@ def create_app(kb: Optional[KnowledgeBase] = None) -> gr.Blocks:
                             get_entity_details_handler,
                             inputs=details_id,
                             outputs=details_display
+                        )
+
+                    # Sub-tab: Edit
+                    with gr.Tab("✏️ Edit"):
+                        gr.Markdown(
+                            "Update an existing entity. Leave fields blank to keep current values."
+                        )
+
+                        edit_id = gr.Textbox(
+                            label="Entity ID",
+                            placeholder="Enter entity ID (e.g., npc_abc123...)"
+                        )
+                        edit_name = gr.Textbox(
+                            label="New Name (leave blank to keep current)",
+                            placeholder="New name..."
+                        )
+                        edit_content = gr.Textbox(
+                            label="New Description (leave blank to keep current)",
+                            placeholder="New description...",
+                            lines=5
+                        )
+                        edit_player_known = gr.Checkbox(
+                            label="Player Known",
+                            value=True
+                        )
+                        edit_metadata = gr.Textbox(
+                            label="New Metadata JSON (leave blank to keep current)",
+                            placeholder='{"hp": 45, "ac": 14}',
+                            lines=3
+                        )
+
+                        edit_btn = gr.Button("Save Changes", variant="primary")
+                        edit_result = gr.Textbox(label="Result", interactive=False)
+
+                        edit_btn.click(
+                            update_entity_handler,
+                            inputs=[edit_id, edit_name, edit_content, edit_player_known, edit_metadata],
+                            outputs=edit_result
                         )
 
                     # Sub-tab: Delete

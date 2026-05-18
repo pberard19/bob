@@ -74,19 +74,31 @@ fi
 
 echo ""
 echo "=========================================="
-echo "Running all tests..."
+echo "Running fast tests (no Ollama required)..."
 echo "=========================================="
 echo ""
 
-# Run all tests with pytest
-# -v: verbose
-# --tb=short: shorter traceback
-# --forked: run each test in isolated process (helps with cleanup)
+# Fast tests: skip anything marked 'slow' (requires real LLM inference)
+pytest tests/ -v --tb=short -m "not slow"
 
-pytest tests/ -v --tb=short
+FAST_EXIT=$?
 
-# Capture exit code
-EXIT_CODE=$?
+echo ""
+echo "=========================================="
+echo "Running slow tests (requires Ollama)..."
+echo "=========================================="
+echo ""
+
+pytest tests/ -v --tb=short -m "slow"
+
+SLOW_EXIT=$?
+
+# Overall exit: fail if either suite failed
+if [ $FAST_EXIT -ne 0 ] || [ $SLOW_EXIT -ne 0 ]; then
+    EXIT_CODE=1
+else
+    EXIT_CODE=0
+fi
 
 echo ""
 echo "=========================================="

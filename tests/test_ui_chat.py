@@ -49,6 +49,7 @@ def test_chat_handler_exists():
     assert callable(handle_chat)
 
 
+@pytest.mark.slow
 def test_chat_handler_returns_correct_format(test_kb):
     """Test that chat handler returns (history, empty_string) tuple."""
     from src.ui import handle_chat, set_ui_kb
@@ -62,6 +63,7 @@ def test_chat_handler_returns_correct_format(test_kb):
     assert cleared_input == ""
 
 
+@pytest.mark.slow
 def test_chat_handler_adds_to_history(test_kb):
     """Test that chat adds user message and response to history."""
     from src.ui import handle_chat, set_ui_kb
@@ -76,6 +78,7 @@ def test_chat_handler_adds_to_history(test_kb):
     assert len(history) >= 1
 
 
+@pytest.mark.slow
 def test_chat_preserves_history(test_kb):
     """Test that chat preserves previous conversation."""
     from src.ui import handle_chat, set_ui_kb
@@ -93,6 +96,7 @@ def test_chat_preserves_history(test_kb):
     assert len(history) > first_length
 
 
+@pytest.mark.slow
 def test_chat_with_agent(populated_kb):
     """Test that chat uses the agent."""
     from src.ui import handle_chat, set_ui_kb
@@ -118,6 +122,7 @@ def test_chat_handles_empty_message(test_kb):
     assert isinstance(history, list)
 
 
+@pytest.mark.slow
 def test_chat_handles_long_message(test_kb):
     """Test that long messages are handled."""
     from src.ui import handle_chat, set_ui_kb
@@ -131,6 +136,7 @@ def test_chat_handles_long_message(test_kb):
     assert len(history) > 0
 
 
+@pytest.mark.slow
 def test_chat_response_is_string(test_kb):
     """Test that chat responses are strings."""
     from src.ui import handle_chat, set_ui_kb
@@ -153,6 +159,7 @@ def test_set_ui_kb_function_exists():
     assert callable(set_ui_kb)
 
 
+@pytest.mark.slow
 def test_multiple_exchanges(populated_kb):
     """Test multiple back-and-forth exchanges."""
     from src.ui import handle_chat, set_ui_kb
@@ -172,6 +179,7 @@ def test_multiple_exchanges(populated_kb):
     assert len(history) >= 3
 
 
+@pytest.mark.slow
 def test_chat_with_search_query(populated_kb):
     """Test chat that might trigger a search."""
     from src.ui import handle_chat, set_ui_kb

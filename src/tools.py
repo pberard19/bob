@@ -117,6 +117,64 @@ class GenerateWikiInput(BaseModel):
 
 
 # ============================================================================
+# Internal helpers
+# ============================================================================
+
+def _format_entity_bullets(entity: dict) -> str:
+    """
+    Format a single entity as a bulleted key-value list.
+
+    Each top-level key is bolded on its own bullet line; the value follows
+    on the next line unformatted. This is the standard display format for
+    entity data returned to the user (issue #2).
+    """
+    lines = []
+    display_keys = ['name', 'type', 'content', 'player_known']
+    for key in display_keys:
+        if key not in entity:
+            continue
+        value = entity[key]
+        if key == 'player_known':
+            value = 'Yes' if value else 'No (secret)'
+        lines.append(f"- **{key}**")
+        lines.append(f"  {value}")
+    if entity.get('metadata'):
+        lines.append("- **metadata**")
+        for k, v in entity['metadata'].items():
+            lines.append(f"  {k}: {v}")
+    lines.append("- **id**")
+    lines.append(f"  {entity['id']}")
+    return "\n".join(lines)
+
+
+def _autolink(kb, new_entity_id: str, content: str) -> list[str]:
+    """
+    Scan content for existing entity names and create relationships where found.
+
+    Matches whole names only (word-boundary check) to avoid false positives
+    like 'Thrill' matching 'Thrilliam'. Returns list of linked entity names.
+    """
+    import re
+
+    existing = kb.list_all()
+    linked_names = []
+
+    for entity in existing:
+        if entity['id'] == new_entity_id:
+            continue
+        # Whole-word, case-insensitive match
+        pattern = r'\b' + re.escape(entity['name']) + r'\b'
+        if re.search(pattern, content, re.IGNORECASE):
+            try:
+                kb.add_relationship(new_entity_id, entity['id'], "mentions")
+                linked_names.append(entity['name'])
+            except Exception:
+                pass  # Duplicate or invalid relationship — skip silently
+
+    return linked_names
+
+
+# ============================================================================
 # Tools
 # ============================================================================
 
@@ -164,6 +222,18 @@ def store_knowledge(
                 f"Must be one of: {', '.join(config.ENTITY_TYPES)}"
             )
 
+        # Duplicate check — same name and type already exists
+        existing = kb.list_all(entity_type=entity_type)
+        duplicate = next(
+            (e for e in existing if e['name'].lower() == name.strip().lower()), None
+        )
+        if duplicate:
+            return (
+                f"An entity named '{name}' ({entity_type}) already exists "
+                f"(ID: {duplicate['id']}). "
+                f"Use update_knowledge to modify it instead of creating a duplicate."
+            )
+
         # Store entity
         entity_id = kb.add_entity(
             content=content,
@@ -173,15 +243,28 @@ def store_knowledge(
             metadata=metadata
         )
 
-        # Return success message
-        visibility = "player-known" if player_known else "secret"
-        return (
-            f"Successfully stored {entity_type} '{name}' ({visibility}). "
-            f"Entity ID: {entity_id}"
-        )
+        # Auto-link: find existing entities whose names appear as whole words in content
+        linked = _autolink(kb, entity_id, content)
 
+        visibility = "player-known" if player_known else "secret"
+        result = (
+            f"Successfully stored {entity_type} '{name}' ({visibility}). "
+            f"Entity ID: {entity_id}. "
+            f"The user can verify by clicking 'List Entities' in the Entity Browser tab."
+        )
+        if linked:
+            names = ", ".join(linked)
+            result += f" Auto-linked to: {names}."
+        return result
+
+    except RuntimeError as e:
+        # Embedding/Ollama failure — surface clearly so the agent relays it
+        return (
+            f"FAILED to store '{name}': {str(e)} "
+            f"Check that Ollama is running and nomic-embed-text is available."
+        )
     except Exception as e:
-        return f"Error storing entity: {str(e)}"
+        return f"FAILED to store '{name}': {str(e)}"
 
 
 @tool(args_schema=SearchKnowledgeInput)
@@ -238,29 +321,12 @@ def search_knowledge(
             limit=limit
         )
 
-        # Format results
         if not results:
             return "No results found."
 
-        output_lines = [f"Found {len(results)} result(s):\n"]
-
-        for i, entity in enumerate(results, 1):
-            # Format each result
-            visibility = "🔒 SECRET" if not entity['player_known'] else ""
-
-            output_lines.append(
-                f"{i}. [{entity['type'].upper()}] {entity['name']} {visibility}"
-            )
-            output_lines.append(f"   {entity['content'][:200]}...")
-
-            # Show metadata if present
-            if entity.get('metadata'):
-                metadata_str = ', '.join(f"{k}: {v}" for k, v in entity['metadata'].items())
-                output_lines.append(f"   Metadata: {metadata_str}")
-
-            output_lines.append("")  # Blank line between results
-
-        return "\n".join(output_lines)
+        blocks = [f"Found {len(results)} result(s):\n"]
+        blocks.append("\n---\n".join(_format_entity_bullets(e) for e in results))
+        return "\n".join(blocks)
 
     except Exception as e:
         return f"Error searching: {str(e)}"
@@ -308,25 +374,7 @@ def query_structured(
             if not entity:
                 return f"Error: Entity '{entity_id}' not found."
 
-            # Format entity
-            visibility = "🔒 SECRET" if not entity['player_known'] else "Public"
-
-            output_lines = [
-                f"[{entity['type'].upper()}] {entity['name']} ({visibility})",
-                "",
-                f"Content: {entity['content']}",
-                "",
-                f"ID: {entity['id']}",
-                f"Created: {entity['created_at']}"
-            ]
-
-            if entity.get('metadata'):
-                output_lines.append("")
-                output_lines.append("Metadata:")
-                for key, value in entity['metadata'].items():
-                    output_lines.append(f"  {key}: {value}")
-
-            return "\n".join(output_lines)
+            return _format_entity_bullets(entity)
 
         elif query_type == "relationships":
             # Get entity relationships
@@ -385,25 +433,9 @@ def query_structured(
             if not entities:
                 return f"No {entity_type} entities found."
 
-            output_lines = [
-                f"All {entity_type} entities ({len(entities)} total):",
-                ""
-            ]
-
-            for entity in entities:
-                visibility = "🔒" if not entity['player_known'] else ""
-                output_lines.append(
-                    f"  • {entity['name']} {visibility}"
-                )
-                output_lines.append(
-                    f"    {entity['content'][:100]}..."
-                )
-                output_lines.append(
-                    f"    ID: {entity['id']}"
-                )
-                output_lines.append("")
-
-            return "\n".join(output_lines)
+            header = f"All {entity_type} entities ({len(entities)} total):\n"
+            body = "\n---\n".join(_format_entity_bullets(e) for e in entities)
+            return header + body
 
         else:
             return (
@@ -510,6 +542,81 @@ def generate_wiki(entity_id: str) -> str:
 
     except Exception as e:
         return f"Error generating wiki: {str(e)}"
+
+
+class UpdateKnowledgeInput(BaseModel):
+    """Input schema for update_knowledge tool."""
+
+    entity_id: str = Field(
+        description="ID of the entity to update (e.g. 'npc_abc123...')"
+    )
+    content: Optional[str] = Field(
+        default=None,
+        description="New description for the entity. Omit to keep existing."
+    )
+    name: Optional[str] = Field(
+        default=None,
+        description="New name for the entity. Omit to keep existing."
+    )
+    player_known: Optional[bool] = Field(
+        default=None,
+        description="New visibility flag. Omit to keep existing."
+    )
+    metadata: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="New metadata dict. Omit to keep existing."
+    )
+
+
+@tool(args_schema=UpdateKnowledgeInput)
+def update_knowledge(
+    entity_id: str,
+    content: Optional[str] = None,
+    name: Optional[str] = None,
+    player_known: Optional[bool] = None,
+    metadata: Optional[Dict[str, Any]] = None
+) -> str:
+    """
+    Update an existing entity in the knowledge base.
+
+    Use this when the user wants to correct, extend, or change information
+    about an entity that already exists. Only the fields you provide will change;
+    omitted fields keep their current values.
+
+    To find the entity_id, use query_structured with query_type='list_by_type'
+    or ask the user to check the Entity Browser.
+
+    Args:
+        entity_id: The entity's ID
+        content: New description (re-embeds for search)
+        name: New name
+        player_known: New visibility
+        metadata: New metadata (replaces existing)
+
+    Returns:
+        Success or error message
+    """
+    kb = get_kb()
+
+    try:
+        kb.update_entity(
+            entity_id=entity_id,
+            content=content,
+            name=name,
+            player_known=player_known,
+            metadata=metadata
+        )
+        entity = kb.get_by_id(entity_id)
+        return (
+            f"Successfully updated '{entity['name']}' ({entity['type']}). "
+            f"Entity ID: {entity_id}"
+        )
+    except ValueError as e:
+        return f"FAILED to update: {str(e)}"
+    except RuntimeError as e:
+        return f"FAILED to update '{entity_id}': {str(e)}"
+    except Exception as e:
+        return f"FAILED to update '{entity_id}': {str(e)}"
 
 
 if __name__ == '__main__':

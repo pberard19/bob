@@ -65,6 +65,7 @@ def test_agent_has_tools(test_kb):
     assert agent is not None
 
 
+@pytest.mark.slow
 def test_agent_can_respond(test_kb):
     """Test that agent can respond to a query."""
     from src.agent import create_agent
@@ -78,6 +79,7 @@ def test_agent_can_respond(test_kb):
     assert 'messages' in response
 
 
+@pytest.mark.slow
 def test_agent_can_store_knowledge(test_kb):
     """Test that agent can use store_knowledge tool."""
     from src.agent import create_agent
@@ -107,6 +109,7 @@ def test_agent_can_store_knowledge(test_kb):
     assert test_kb.count_entities() > 0
 
 
+@pytest.mark.slow
 def test_agent_can_search(test_kb):
     """Test that agent can use search_knowledge tool."""
     from src.agent import create_agent

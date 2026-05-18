@@ -275,5 +275,37 @@ def test_get_entity_details_handles_invalid_id(test_kb):
     assert "error" in result.lower() or "not found" in result.lower()
 
 
+def test_update_entity_handler_exists():
+    from src.ui import update_entity_handler
+    assert callable(update_entity_handler)
+
+
+def test_update_entity_handler_changes_content(populated_kb):
+    from src.ui import update_entity_handler, set_ui_kb
+
+    set_ui_kb(populated_kb)
+    entities = populated_kb.list_all()
+    entity_id = entities[0]['id']
+
+    result = update_entity_handler(entity_id, "", "New content for the entity", True, "")
+
+    assert "updated" in result.lower() or "success" in result.lower()
+    updated = populated_kb.get_by_id(entity_id)
+    assert "New content" in updated['content']
+
+
+def test_update_entity_handler_rejects_unknown_id(populated_kb):
+    from src.ui import update_entity_handler, set_ui_kb
+
+    set_ui_kb(populated_kb)
+    result = update_entity_handler("npc_nonexistent_id", "New Name", "", True, "")
+
+    assert "error" in result.lower() or "not found" in result.lower()
+
+
+# Note: the chat→browser integration test lives in test_integration_full.py
+# where it shares a module-scoped LLM session with related tests.
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

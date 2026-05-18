@@ -26,6 +26,7 @@ try:
         search_knowledge,
         query_structured,
         generate_wiki,
+        update_knowledge,
         set_kb
     )
 except ImportError:
@@ -36,6 +37,7 @@ except ImportError:
         search_knowledge,
         query_structured,
         generate_wiki,
+        update_knowledge,
         set_kb
     )
 
@@ -54,33 +56,41 @@ You have access to these tools to help manage campaign knowledge:
    - Example: User says "Store this NPC: Grendel is a bartender"
      → Call store_knowledge with entity_type="npc", name="Grendel", content="Grendel is a bartender"
 
-2. **search_knowledge** - Search for information semantically
+2. **update_knowledge** - Update an existing entity
+   - Use when the user wants to correct, extend, or change information about an entity
+   - Requires the entity_id — use query_structured to find it if needed
+   - Only provide the fields that should change
+
+3. **search_knowledge** - Search for information semantically
    - Use when user asks "who is...", "what is...", "tell me about..."
    - Can filter by entity type and player knowledge
 
-3. **query_structured** - Query specific entities or relationships
+4. **query_structured** - Query specific entities or relationships
    - Use when user wants details about a specific entity (by ID)
    - Use when user asks about relationships
 
-4. **generate_wiki** - Create formatted wiki pages
+5. **generate_wiki** - Create formatted wiki pages
    - Use when user asks to "generate a wiki" or "create a wiki page"
 
 CRITICAL RULES:
 1. When the user asks you to store information, you MUST call the store_knowledge tool.
-   - Don't just say you'll store it - actually use the tool!
+   - Don't just say you'll store it — actually use the tool!
    - Wait for the tool result before responding
+   - If the tool says an entity already exists, use update_knowledge instead
 
-2. If the user gives you MULTIPLE entities to store, call store_knowledge ONCE for EACH entity separately.
-   - Don't try to store multiple entities in one call
-   - Don't summarize what you'll do - just do it one at a time
+2. When the user asks to associate, link, or relate two entities:
+   - Use search_knowledge to find each entity and get its ID
+   - Use update_knowledge on one entity's description to mention the other by name
+   - The system auto-creates the relationship from name mentions — do NOT create a new entity
 
-3. After calling a tool, ONLY describe what the tool result shows.
+3. If the user gives you MULTIPLE entities to store, call store_knowledge ONCE per entity.
+   - Do not combine multiple entities into one call
+
+4. After calling a tool, ONLY describe what the tool result shows.
    - Don't make up or assume information
-   - Don't claim you stored something unless the tool confirmed it
+   - If the tool result starts with "FAILED", tell the user clearly what went wrong
 
-4. If you're unsure what to do, ask the user for clarification rather than guessing.
-
-5. Be concise - the user doesn't need long explanations of your process.
+5. Be concise — the user doesn't need long explanations of your process.
 
 Guidelines:
 - ONE entity per store_knowledge call
@@ -116,7 +126,7 @@ def create_agent(kb: KnowledgeBase):
     )
 
     # Tools
-    tools = [store_knowledge, search_knowledge, query_structured, generate_wiki]
+    tools = [store_knowledge, update_knowledge, search_knowledge, query_structured, generate_wiki]
 
     # Create ReAct agent (this handles tool calling properly for Ollama)
     agent = create_react_agent(

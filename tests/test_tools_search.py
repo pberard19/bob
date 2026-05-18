@@ -105,6 +105,7 @@ def test_search_finds_relevant_results(populated_kb):
     assert "Grendel" in result
 
 
+@pytest.mark.slow
 def test_search_semantic_matching(populated_kb):
     """Test semantic search (finding synonyms)."""
     from src.tools import search_knowledge, set_kb

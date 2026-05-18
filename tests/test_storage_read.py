@@ -103,6 +103,7 @@ def test_search_finds_relevant_content(populated_kb):
     assert any("Grendel" in r['name'] for r in results)
 
 
+@pytest.mark.slow
 def test_search_semantic_matching(populated_kb):
     """Test that search uses semantic matching, not just keywords."""
     # Search for "innkeeper" (synonym of bartender)
@@ -209,6 +210,7 @@ def test_search_no_results(populated_kb):
     assert isinstance(results, list)
 
 
+@pytest.mark.slow
 def test_search_results_ranked_by_relevance(populated_kb):
     """Test that results are ranked by relevance."""
     results = populated_kb.search(query="bartender tavern")

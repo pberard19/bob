@@ -152,6 +152,7 @@ class KnowledgeBase:
                 content TEXT NOT NULL,
                 player_known BOOLEAN NOT NULL DEFAULT 1,
                 metadata TEXT,  -- JSON
+                image_path TEXT,  -- relative path under data/images/
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
@@ -329,6 +330,100 @@ class KnowledgeBase:
         self.db_conn.commit()
 
         return entity_id
+
+    def update_entity(
+        self,
+        entity_id: str,
+        content: Optional[str] = None,
+        name: Optional[str] = None,
+        player_known: Optional[bool] = None,
+        metadata: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """
+        Update an existing entity in both SQLite and ChromaDB.
+
+        Only provided fields are changed; omitted fields keep their current values.
+        If content changes, the ChromaDB embedding is regenerated.
+
+        Args:
+            entity_id: ID of the entity to update
+            content: New description (re-embeds if provided)
+            name: New name
+            player_known: New visibility flag
+            metadata: New metadata dict (replaces existing)
+
+        Raises:
+            ValueError: If entity_id does not exist
+        """
+        existing = self.get_by_id(entity_id)
+        if not existing:
+            raise ValueError(f"Entity '{entity_id}' not found")
+
+        new_content = content if content is not None else existing['content']
+        new_name = name if name is not None else existing['name']
+        new_player_known = player_known if player_known is not None else existing['player_known']
+        new_metadata = metadata if metadata is not None else existing.get('metadata')
+
+        # Update SQLite
+        metadata_json = json.dumps(new_metadata) if new_metadata else None
+        cursor = self.db_conn.cursor()
+        cursor.execute("""
+            UPDATE entities
+            SET content=?, name=?, player_known=?, metadata=?, updated_at=?
+            WHERE id=?
+        """, (new_content, new_name, new_player_known, metadata_json,
+              datetime.now().isoformat(), entity_id))
+        self.db_conn.commit()
+
+        # Update ChromaDB (regenerate embedding if content changed)
+        embedding = self._generate_embedding(new_content)
+        self.collection.update(
+            ids=[entity_id],
+            documents=[new_content],
+            embeddings=[embedding],
+            metadatas=[{
+                'type': existing['type'],
+                'name': new_name,
+                'player_known': new_player_known
+            }]
+        )
+
+    def set_image_path(self, entity_id: str, image_path: str) -> None:
+        """
+        Associate an image file with an entity.
+
+        Args:
+            entity_id: Entity to update
+            image_path: Path relative to data/images/ (e.g. 'npc_abc123.png')
+
+        Raises:
+            ValueError: If entity not found
+        """
+        if not self.get_by_id(entity_id):
+            raise ValueError(f"Entity '{entity_id}' not found")
+        cursor = self.db_conn.cursor()
+        cursor.execute(
+            "UPDATE entities SET image_path=?, updated_at=? WHERE id=?",
+            (image_path, datetime.now().isoformat(), entity_id)
+        )
+        self.db_conn.commit()
+
+    def get_image_path(self, entity_id: str) -> Optional[str]:
+        """
+        Return the image path for an entity, or None if not set.
+
+        Args:
+            entity_id: Entity to look up
+
+        Returns:
+            Relative image path or None
+        """
+        cursor = self.db_conn.cursor()
+        cursor.execute("SELECT image_path FROM entities WHERE id=?", (entity_id,))
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        return row['image_path']
 
     def _validate_entity_input(self, content: str, entity_type: str, name: str):
         """

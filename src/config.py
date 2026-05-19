@@ -1,19 +1,15 @@
 """
 Configuration module for Bob - D&D Knowledge Agent
 
-This module centralizes all configuration settings including:
-- Model selection (LLM, vision, embeddings)
-- API endpoints (Ollama URL)
-- Storage paths (data directory, databases)
-- UI settings (port, theme)
-
-Environment variables can override defaults:
-- BOB_UI_PORT: Override UI port (default: 7860)
-- OLLAMA_HOST: Override Ollama URL (default: http://localhost:11434)
-- BOB_DATA_DIR: Override data directory (default: ./data)
-- BOB_MAIN_MODEL: Override main LLM model
-- BOB_VISION_MODEL: Override vision model
-- BOB_EMBEDDING_MODEL: Override embedding model
+Environment variable overrides:
+- BOB_MAIN_MODEL       LLM for intent classification (default: llama3.1:8b)
+- BOB_EMBEDDING_MODEL  Embedding model (default: nomic-embed-text)
+- OLLAMA_HOST          Ollama URL (default: http://localhost:11434)
+- BOB_UI_PORT          Gradio port (default: 7860)
+- BOB_DATA_DIR         Data directory (default: ./data)
+- BOB_STT_MODEL        Whisper model size: tiny/base/small/medium (default: tiny)
+- BOB_TTS_VOICE        Piper voice ID (default: en_GB-northern_english_male-medium)
+- BOB_TTS_ENABLED      Enable TTS responses: true/false (default: true)
 """
 
 import os
@@ -91,6 +87,23 @@ DATA_DIR = _get_data_dir()
 CHROMA_DIR = DATA_DIR / "chroma"
 IMAGES_DIR = DATA_DIR / "images"
 BACKUPS_DIR = DATA_DIR / "backups"
+VOICES_DIR = DATA_DIR / "voices"
+
+
+# ============================================================================
+# Voice I/O Configuration (Phase A)
+# ============================================================================
+
+# Speech-to-text: Whisper model size via faster-whisper
+# Options: tiny (~75MB), base (~145MB), small (~465MB), medium (~1.5GB)
+STT_MODEL = os.getenv("BOB_STT_MODEL", "tiny")
+
+# Text-to-speech: Piper voice ID
+# Format: {lang_region}-{voice_name}-{quality}
+TTS_VOICE = os.getenv("BOB_TTS_VOICE", "en_GB-northern_english_male-medium")
+
+# Whether TTS is enabled by default (can be toggled in UI)
+TTS_ENABLED = os.getenv("BOB_TTS_ENABLED", "true").lower() == "true"
 
 # SQLite database path
 SQLITE_DB_PATH = DATA_DIR / "campaign.db"

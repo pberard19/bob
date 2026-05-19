@@ -75,12 +75,19 @@ def get_kb() -> KnowledgeBase:
 # Chat Interface
 # ============================================================================
 
+def _to_gradio_audio(tts_result):
+    """
+    Pass synthesize() output through to Gradio's Audio component.
+    Gradio 4.x accepts (sample_rate, int16_array) directly — passing float32
+    triggers a lossy auto-conversion that produces silence.
+    """
+    return tts_result  # (sample_rate, np.int16) or None
+
+
 def handle_chat(message, history):
     """
-    Handle chat messages using intent classification + deterministic execution.
-
-    The LLM classifies what the user wants (search / store / update / etc.)
-    and we execute it directly — no LangGraph tool-calling involved.
+    Handle a text message. Returns (history, cleared_input).
+    Core logic shared by text and voice paths.
     """
     if not message or not message.strip():
         return history, ""
@@ -94,9 +101,62 @@ def handle_chat(message, history):
         history = history + [(message, response)]
     except Exception as e:
         log.exception("Error in handle_chat")
-        history = history + [(message, f"Sorry, I encountered an error: {str(e)}")]
+        response = f"Sorry, I encountered an error: {str(e)}"
+        history = history + [(message, response)]
 
     return history, ""
+
+
+def handle_chat_with_tts(message, history, tts_enabled):
+    """
+    Text input path with optional TTS. Returns (history, cleared_input, audio_or_none).
+    """
+    history, cleared = handle_chat(message, history)
+
+    audio = None
+    if tts_enabled and history:
+        try:
+            from src.tts import synthesize, voice_friendly
+        except ImportError:
+            from tts import synthesize, voice_friendly
+        spoken = voice_friendly(history[-1][1])
+        log.debug("TTS text: %s", spoken[:120])
+        audio = _to_gradio_audio(synthesize(spoken))
+
+    return history, cleared, audio
+
+
+def handle_voice_input(audio, history, tts_enabled):
+    """
+    Voice input path: transcribe → chat → optional TTS.
+    Returns (history, cleared_audio_input, audio_response).
+    """
+    if audio is None:
+        return history, None, None
+
+    try:
+        from src.stt import transcribe
+    except ImportError:
+        from stt import transcribe
+
+    text = transcribe(audio)
+    if not text:
+        return history, None, None
+
+    log.info("Voice transcribed: %s", text)
+    history, _ = handle_chat(text, history)
+
+    audio_response = None
+    if tts_enabled and history:
+        try:
+            from src.tts import synthesize, voice_friendly
+        except ImportError:
+            from tts import synthesize, voice_friendly
+        spoken = voice_friendly(history[-1][1])
+        log.debug("TTS text: %s", spoken[:120])
+        audio_response = _to_gradio_audio(synthesize(spoken))
+
+    return history, None, audio_response
 
 
 # ============================================================================
@@ -457,24 +517,53 @@ def create_app(kb: Optional[KnowledgeBase] = None) -> gr.Blocks:
                     )
                     send_btn = gr.Button("Send", scale=1)
 
+                # Voice I/O row
+                with gr.Row():
+                    voice_input = gr.Audio(
+                        sources=["microphone"],
+                        type="numpy",
+                        label="🎤 Push to Talk",
+                        scale=3,
+                    )
+                    tts_toggle = gr.Checkbox(
+                        label="🔊 Voice responses",
+                        value=config.TTS_ENABLED,
+                        scale=1,
+                    )
+
+                # TTS audio output — visible so the browser permits autoplay
+                voice_output = gr.Audio(
+                    label="Bob's voice",
+                    autoplay=True,
+                    visible=True,
+                )
+
                 with gr.Row():
                     clear_btn = gr.Button("Clear Chat")
 
-                # Connect chat interface
+                # Text input handlers
                 send_btn.click(
-                    handle_chat,
-                    inputs=[msg, chatbot],
-                    outputs=[chatbot, msg]
+                    handle_chat_with_tts,
+                    inputs=[msg, chatbot, tts_toggle],
+                    outputs=[chatbot, msg, voice_output]
                 )
                 msg.submit(
-                    handle_chat,
-                    inputs=[msg, chatbot],
-                    outputs=[chatbot, msg]
+                    handle_chat_with_tts,
+                    inputs=[msg, chatbot, tts_toggle],
+                    outputs=[chatbot, msg, voice_output]
                 )
+
+                # Voice input handler — fires when recording stops
+                voice_input.change(
+                    handle_voice_input,
+                    inputs=[voice_input, chatbot, tts_toggle],
+                    outputs=[chatbot, voice_input, voice_output],
+                )
+
                 clear_btn.click(
-                    lambda: ([], ""),
+                    lambda: ([], "", None),
                     inputs=None,
-                    outputs=[chatbot, msg]
+                    outputs=[chatbot, msg, voice_output]
                 )
 
             # Tab 2: Entity Browser

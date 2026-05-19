@@ -174,7 +174,7 @@ for dir in "${dirs[@]}"; do
 done
 
 # Check key files
-declare -a files=("README.md" "install.sh" "verify.sh" "requirements.txt" "src/config.py" "src/storage.py" "src/tools.py" "src/agent.py" "src/ui.py")
+declare -a files=("README.md" "install.sh" "requirements.txt" "run.sh" "src/config.py" "src/storage.py" "src/tools.py" "src/agent.py" "src/ui.py" "src/stt.py" "src/tts.py" "scripts/verify.sh" "scripts/run_all_tests.sh" "scripts/test.sh")
 
 for file in "${files[@]}"; do
     if [ -f "$file" ]; then

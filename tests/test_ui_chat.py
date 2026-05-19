@@ -159,6 +159,34 @@ def test_set_ui_kb_function_exists():
     assert callable(set_ui_kb)
 
 
+def test_tts_audio_output_is_int16(test_kb):
+    """
+    Gradio 4.x requires int16 audio. If synthesize() or _to_gradio_audio()
+    ever returns float32, Gradio silently truncates values to near-zero and
+    plays silence. This test guards that regression.
+    """
+    import numpy as np
+    from unittest.mock import patch, MagicMock
+    from src.ui import handle_chat_with_tts, set_ui_kb
+
+    set_ui_kb(test_kb)
+
+    # Mock synthesize to return a known int16 array without loading the real model
+    fake_audio = np.zeros(100, dtype=np.int16)
+    mock_result = (22050, fake_audio)
+
+    with patch("src.tts.synthesize", return_value=mock_result), \
+         patch("src.agent.run_agent", return_value="Elara is the mayor."):
+        _, _, audio_out = handle_chat_with_tts("Who is the mayor?", [], tts_enabled=True)
+
+    assert audio_out is not None, "TTS should have produced audio"
+    sample_rate, audio_array = audio_out
+    assert audio_array.dtype == np.int16, (
+        f"Gradio audio must be int16, not {audio_array.dtype}. "
+        "float32 causes Gradio to silently produce silence."
+    )
+
+
 @pytest.mark.slow
 def test_multiple_exchanges(populated_kb):
     """Test multiple back-and-forth exchanges."""

@@ -191,17 +191,13 @@ def test_kb():
 ### Running Tests
 
 ```bash
-# Set file descriptor limit first
-ulimit -n 4096
-
-# Run all tests (preferred)
+# Full suite (fast + slow, handles venv automatically)
 ./scripts/run_all_tests.sh
 
-# Run specific test file
-pytest tests/test_storage_read.py -v
-
-# Run specific test
-pytest tests/test_storage_read.py::test_get_by_id -v
+# Specific file or flags (handles venv automatically)
+./scripts/test.sh tests/test_storage_read.py -v
+./scripts/test.sh tests/ -m "not slow" -q
+./scripts/test.sh tests/test_agent_setup.py -m slow -v
 ```
 
 ---

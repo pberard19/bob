@@ -49,6 +49,16 @@ Reference issues by number (e.g. "issue #3").
 **Priority**: low
 **Notes**: Potential additions: dice roller, encounter builder, initiative tracker, VTT sync (Foundry/Roll20). Keep modular.
 
+### #13 — LLM-generated voice responses with Bob's personality
+**Area**: agent, ui
+**Priority**: low
+**Notes**: Currently `voice_friendly()` in `tts.py` is a regex stripper — it removes markdown and extracts content fields for TTS. A better long-term approach: after executing the intent and getting the result, make a second LLM call asking it to produce a natural 1–2 sentence spoken response in Bob's voice (snarky dungeon master's aide). This gives Bob character rather than just reading data aloud. Trade-off: adds ~1–2s latency to the voice pipeline, potentially pushing past the 5s target. Implementation options: (a) always use LLM voice pass when TTS is enabled, keeping regex as fallback on failure; (b) make it a separate toggle ("Bob personality mode"); (c) use a smaller/faster model for just this pass. Current `voice_friendly()` stays as the fast fallback regardless.
+
+### #12 — Agent intent misclassification on ambiguous queries
+**Area**: agent
+**Priority**: medium
+**Notes**: Observed: "What is Blake Fisticuff's job?" triggered a search (correct) but also an unintended `update` action that appended extra content to Blake's record. The multi-action classifier can produce spurious update actions when the message mentions an entity name alongside a question. Needs better prompt engineering or a confidence threshold — the model should only emit `update` when the user is clearly stating new facts, not asking questions. Reproduce by asking a question that contains a named entity.
+
 ### #11 — verify.sh model list is out of date
 **Area**: infra
 **Priority**: low

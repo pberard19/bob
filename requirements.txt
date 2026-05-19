@@ -10,3 +10,6 @@ sqlalchemy
 pypdf==5.1.0
 requests==2.32.3
 pydantic==2.10.3
+# Phase A: Voice I/O
+faster-whisper
+piper-tts

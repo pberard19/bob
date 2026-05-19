@@ -7,11 +7,7 @@ __pycache__/
 .Python
 
 # Data directories (local only)
-data/chroma/
-data/images/
-data/*.db
-data/*.db-journal
-data/*.db-wal
+data/*
 
 # Backups are safe to commit (optional)
 # data/backups/

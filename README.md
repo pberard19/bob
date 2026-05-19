@@ -9,6 +9,7 @@ Bob is an agentic chatbot that helps you:
 - Search semantically through your world-building notes ("find bartender" returns innkeeper)
 - Track what players know vs. secret DM information
 - Generate wiki-style views of your campaign world
+- **Talk to Bob** — push-to-talk microphone input, spoken responses (Phase A complete)
 
 **Everything runs locally. Zero cloud costs. Zero API calls after setup.**
 
@@ -18,6 +19,7 @@ Bob is an agentic chatbot that helps you:
 - **16GB RAM minimum** (32GB recommended for comfortable performance)
 - **~10GB disk space** for models and data
 - **Python 3.10+**
+- **portaudio** — `brew install portaudio` (required for microphone input)
 
 ## Quick Start
 
@@ -44,6 +46,8 @@ bob/
 │   ├── storage.py          # KnowledgeBase class (SQLite + ChromaDB)
 │   ├── tools.py            # Tools (store, search, update, query, wiki)
 │   ├── agent.py            # Intent classification agent (classify → execute)
+│   ├── stt.py              # Speech-to-text (faster-whisper / Whisper)
+│   └── tts.py              # Text-to-speech (piper-tts, en_GB northern_english_male)
 │   └── ui.py               # Gradio web interface
 │
 ├── tests/                  # Test suite (15 files, ~4300 lines)
@@ -94,6 +98,8 @@ See `project_plan/ARCHITECTURE.md` for the full diagram and layer descriptions.
 |---|---|---|
 | `llama3.1:8b` | Intent classification + chat | ~4.7 GB |
 | `nomic-embed-text` | Semantic search embeddings | ~280 MB |
+| `faster-whisper tiny` | Speech-to-text (STT) | ~75 MB |
+| `en_GB-northern_english_male-medium` | Text-to-speech (TTS, piper) | ~60 MB |
 
 ## Usage
 
@@ -105,8 +111,8 @@ See `project_plan/ARCHITECTURE.md` for the full diagram and layer descriptions.
 ```
 
 Tabs:
-- **Chat** — Talk to Bob to store or retrieve knowledge
-- **Entity Browser** — Search, add, view, and delete entities
+- **Chat** — Talk to Bob to store or retrieve knowledge; includes push-to-talk mic and voice response toggle
+- **Entity Browser** — Search, add, edit, view, and delete entities
 - **Wiki** — Generate markdown wiki pages from entities
 - **About** — Project info
 
@@ -175,6 +181,11 @@ brew services start ollama
 ```bash
 ollama pull llama3.1:8b
 ollama pull nomic-embed-text
+```
+
+**TTS smoke test** (verify voice works end-to-end)
+```bash
+python scripts/test_tts.py
 ```
 
 **Tests failing with "too many open files"**

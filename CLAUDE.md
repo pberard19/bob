@@ -62,14 +62,20 @@ bob/
 │
 ├── scripts/
 │   ├── run_all_tests.sh   # Master test runner
+│   ├── test.sh            # Thin pytest wrapper (handles venv, ulimit)
 │   ├── run_ui.py          # Launch web UI with CLI args
 │   ├── verify.sh          # Installation verification
-│   └── clear_database.py  # Wipe all campaign data (destructive)
+│   ├── clear_database.py  # Wipe all campaign data (destructive)
+│   └── test_tts.py        # TTS smoke test — plays "Hello, the tests pass"
 │
 ├── project_plan/
 │   ├── BUILD_PLAN.md      # Phase roadmap
 │   ├── BACKLOG.md         # Issue and idea backlog
 │   └── ARCHITECTURE.md    # Architecture diagram and layer reference
+│
+├── src/
+│   ├── stt.py             # Speech-to-text (faster-whisper, lazy model load)
+│   └── tts.py             # Text-to-speech (piper-tts, voice_friendly() for spoken prose)
 │
 ├── cli.py                 # Command-line interface
 ├── run.sh                 # Launch web UI (primary launcher)
@@ -477,6 +483,12 @@ UNIQUE(from_id, to_id, relationship_type)
 1. Check model: `python3 -c "from src import config; print(config.MAIN_MODEL)"`
 2. Should be: `llama3.1:8b`
 3. Check system prompt in `src/agent.py`
+
+### TTS Producing Silence?
+- Run `python scripts/test_tts.py` to test the TTS pipeline directly via `afplay`
+- `synthesize()` must return `int16` — Gradio 4.x silently truncates `float32` to silence
+- Check `data/bob.log` for "TTS synthesis failed" errors
+- Voice model files live in `data/voices/` — delete them to force re-download
 
 ### UI Not Working?
 1. Check Ollama running

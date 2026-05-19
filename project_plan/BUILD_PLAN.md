@@ -12,30 +12,21 @@ The core knowledge system is built and tested:
 
 ---
 
-## Phase A: Voice I/O
+## Phase A: Voice I/O ✅ Complete
 
-**Goal**: Feed world info by speaking; Bob answers out loud. First step toward the table-side skull.
+**What was built**:
+- **`src/stt.py`** — `faster-whisper` (tiny model by default, configurable via `BOB_STT_MODEL`). Handles stereo→mono, 48kHz→16kHz resampling, lazy model load.
+- **`src/tts.py`** — `piper-tts` with `en_GB-northern_english_male-medium`. Model downloaded at install time. Returns `int16` numpy array.
+- **`voice_friendly()`** in `tts.py` — converts bulleted entity responses to spoken prose before synthesis (up to 2 results spoken, remainder counted).
+- **UI** — push-to-talk mic button + 🔊 voice toggle in the Chat tab. Text input still works in parallel.
+- **Smoke test** — `python scripts/test_tts.py` synthesizes "Hello, the tests pass" and plays via `afplay`.
 
-**Scope**:
-- Speech-to-text (STT) input via microphone — local Whisper (`faster-whisper`)
-- Text-to-speech (TTS) output — local synthesis (Coqui TTS or `pyttsx3`)
-- Wire both into the existing Gradio chat tab
-- Microphone capture should work as an alternative to typing, not a replacement
-
-**Design constraints**:
-- Fully local — no cloud STT/TTS services
-- STT and TTS are new modules (`src/stt.py`, `src/tts.py`) that the UI calls directly; the agent layer is unchanged
-- Gradio supports audio components natively — use them
-
-**Test approach**:
-- Unit tests for STT module (mock audio input, test transcription pipeline)
-- Unit tests for TTS module (test synthesis, file output)
-- Integration test: audio in → text → agent → text → audio out
-
-**Success criteria**:
-- Can speak a question into the UI and hear Bob's response
-- Text input/output still works (voice is additive)
-- Both STT and TTS run fully locally
+**Key decisions**:
+- Push-to-talk for simplicity during development; wake word ("Hey Bob") deferred to Phase C.
+- `piper-tts` chosen over Coqui/pyttsx3 — faster, better quality, `en_GB-northern_english_male-medium` voice gives Bob character.
+- Voice model downloaded at install time (`install.sh`) not lazily at first use.
+- `synthesize()` always returns `int16`. Gradio 4.x silently truncates float32 to silence — conversion to float32 is done only at the Gradio boundary, not inside `synthesize()`.
+- `voice_friendly()` currently uses regex (fast). LLM-based voice summarisation with personality is backlog item #13.
 
 ---
 

@@ -341,6 +341,90 @@ def execute_write(intent: dict, kb: KnowledgeBase) -> str:
 # Main entry point
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Bulk import
+# ---------------------------------------------------------------------------
+
+BULK_IMPORT_PROMPT = """You are a D&D knowledge extractor. Given a block of campaign text, identify and extract every named entity.
+
+Output ONLY a valid JSON array. Each element must have exactly these keys:
+- "entity_type": one of "npc", "location", "event", "item", "lore"
+- "name": the entity's short identifying name
+- "content": a complete description drawn from the text
+- "player_known": true  (false only if the text explicitly labels it a secret or DM-only)
+
+Entity type guide:
+- npc: named characters, people, or creatures
+- location: named places (villages, inns, forests, rooms, regions)
+- event: notable occurrences, battles, or historical happenings
+- item: named objects, weapons, potions, or artifacts
+- lore: legends, myths, history, or world-building facts not captured above
+
+Rules:
+- Extract EVERY named entity, including minor ones
+- Output ONLY the JSON array — no explanation, no markdown fences"""
+
+
+def bulk_import(text: str, kb: KnowledgeBase) -> str:
+    """
+    Extract entities from a block of text and store them in the knowledge base.
+
+    Sends the text to the LLM with an extraction prompt, parses the returned
+    JSON array of entity dicts, then calls store_knowledge for each one.
+    Duplicate entities (same name + type) are skipped by store_knowledge's
+    existing duplicate check. Returns a human-readable import summary.
+    """
+    from langchain_ollama import ChatOllama
+    from langchain_core.messages import HumanMessage
+
+    set_kb(kb)
+
+    llm = ChatOllama(
+        model=config.MAIN_MODEL,
+        base_url=config.OLLAMA_BASE_URL,
+        temperature=0,
+    )
+
+    prompt = f"{BULK_IMPORT_PROMPT}\n\nText:\n{text.strip()}"
+    response = llm.invoke([HumanMessage(content=prompt)])
+    raw = response.content if hasattr(response, "content") else str(response)
+    log.debug("Bulk import LLM output: %s", raw[:500].replace("\n", " "))
+
+    entities = _parse_intent(raw)
+    if not entities or not isinstance(entities, list):
+        log.warning("Bulk import: could not parse entity list")
+        return "Could not extract entities from the provided text."
+
+    valid = [
+        e for e in entities
+        if isinstance(e, dict)
+        and e.get("name")
+        and e.get("entity_type")
+        and e.get("content")
+    ]
+
+    stored, skipped = [], []
+    for e in valid:
+        result = store_knowledge.invoke({
+            "content": e["content"],
+            "entity_type": e.get("entity_type", "lore"),
+            "name": e["name"],
+            "player_known": e.get("player_known", True),
+        })
+        label = f"{e['name']} ({e.get('entity_type', '?')})"
+        if result.startswith("FAILED") or result.startswith("Error") or "already exists" in result:
+            skipped.append(e["name"])
+        else:
+            stored.append(label)
+
+    parts = []
+    if stored:
+        parts.append(f"Imported {len(stored)} entit{'y' if len(stored) == 1 else 'ies'}: {', '.join(stored)}.")
+    if skipped:
+        parts.append(f"Skipped {len(skipped)} (already exist or failed): {', '.join(skipped)}.")
+    return " ".join(parts) if parts else "No entities were imported."
+
+
 def run_agent(message: str, history: list, kb: KnowledgeBase) -> str:
     """
     Classify the user's message then execute via the appropriate path.

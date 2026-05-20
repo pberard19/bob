@@ -12,7 +12,7 @@ from typing import Optional
 try:
     from src import config
     from src.storage import KnowledgeBase
-    from src.agent import run_agent
+    from src.agent import run_agent, bulk_import
     from src.tools import (
         store_knowledge, search_knowledge, query_structured,
         generate_wiki, update_knowledge, set_kb,
@@ -20,7 +20,7 @@ try:
 except ImportError:
     import config
     from storage import KnowledgeBase
-    from agent import run_agent
+    from agent import run_agent, bulk_import
     from tools import (
         store_knowledge, search_knowledge, query_structured,
         generate_wiki, update_knowledge, set_kb,
@@ -457,6 +457,23 @@ def search_entities(query, entity_type_filter, player_known_filter):
 
 
 # ============================================================================
+# Bulk Import
+# ============================================================================
+
+def handle_bulk_import(text):
+    """Extract entities from pasted text and store them in the knowledge base."""
+    if not text or not text.strip():
+        return "❌ Please paste some text to import."
+    kb = get_kb()
+    try:
+        result = bulk_import(text, kb)
+        return result
+    except Exception as e:
+        log.exception("Error in handle_bulk_import")
+        return f"❌ Error during import: {str(e)}"
+
+
+# ============================================================================
 # App Creation
 # ============================================================================
 
@@ -777,7 +794,37 @@ def create_app(kb: Optional[KnowledgeBase] = None) -> gr.Blocks:
                             outputs=delete_result
                         )
 
-            # Tab 3: Wiki Viewer
+            # Tab 3: Bulk Import
+            with gr.Tab("📥 Import"):
+                gr.Markdown("""
+                Paste a block of campaign text (notes, a story, a Google Doc excerpt) and Bob
+                will extract every named entity and store it in the knowledge base.
+
+                Supports: NPCs, locations, items, events, and lore.
+                Duplicates are skipped automatically.
+                """)
+
+                import_text = gr.Textbox(
+                    label="Campaign Text",
+                    placeholder="Paste your campaign notes, session recap, world-building text...",
+                    lines=15,
+                )
+
+                import_btn = gr.Button("Import Entities", variant="primary")
+
+                import_result = gr.Textbox(
+                    label="Import Result",
+                    interactive=False,
+                    lines=5,
+                )
+
+                import_btn.click(
+                    handle_bulk_import,
+                    inputs=import_text,
+                    outputs=import_result,
+                )
+
+            # Tab 4: Wiki Viewer
             with gr.Tab("📖 Wiki"):
                 gr.Markdown("""
                 Generate and view wiki pages for entities.
@@ -819,6 +866,7 @@ def create_app(kb: Optional[KnowledgeBase] = None) -> gr.Blocks:
                 ### Features
                 - 💬 **Chat Interface**: Talk to Bob naturally
                 - 📚 **Entity Browser**: Search and browse your campaign world
+                - 📥 **Bulk Import**: Paste campaign text and extract all entities at once
                 - 📖 **Wiki Generator**: Create formatted wiki pages
                 - 🔍 **Semantic Search**: Find related information easily
                 - 🔒 **Secret Management**: Track what players know vs secrets
